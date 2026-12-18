@@ -1,0 +1,29 @@
+[package]
+name = "exit-liquidity"
+version = "0.1.0"
+description = "Exit Liquidity: trade a real pump.fun launch, replayed trade by trade in a MagicBlock Private Ephemeral Rollup"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "exit_liquidity"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+custom-heap = []
+custom-panic = []
+anchor-debug = []
+
+[dependencies]
+anchor-lang = { version = "=1.0.2" }
+ephemeral-rollups-sdk = { version = "=0.18.1", features = ["anchor", "access-control", "vrf", "crank"] }
+hydra-api = "0.2"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }

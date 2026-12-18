@@ -1,0 +1,10 @@
+target/
+keys/
+node_modules/
+data/cache/
+data/candidates.json
+data/fetch-all.log
+data/private/
+.env
+*.log
+data/live/
