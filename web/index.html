@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exit Liquidity: trade a real pump.fun launch with its name hidden</title>
+<meta name="description" content="Each round replays a real pump.fun launch from this week, trade by trade, with its name hidden. Trade the same curve as its real buyers, then see how many of them you beat. No wallet needed.">
+<meta name="theme-color" content="#f3f1ec">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/menu.js" defer></script>
+</head>
+<body data-mode="intro">
+
+<header class="ts-viewport intro" id="top">
+  <nav class="menu" data-ts-menu aria-label="Site">
+    <a href="/" rel="home">Exit Liquidity</a>
+    <a href="#how">How it works</a>
+    <a href="#limits">Limits</a>
+    <a href="#proof" data-ts-keep>Proof</a>
+  </nav>
+  <h1 class="title">Trade a real pump.fun launch without knowing which coin it is</h1>
+  <div class="work" id="intro-slot">
+    <figure class="board" id="board">
+      <figcaption class="board-head">
+        <span class="board-status" data-f="status">Connecting to the table</span>
+        <span class="board-time" data-f="realtime"></span>
+      </figcaption>
+      <svg class="chart" id="chart" role="img" aria-label="Price chart of the current round"></svg>
+      <p class="board-foot" data-f="foot"></p>
+    </figure>
+  </div>
+  <div class="action">
+    <button class="ts-button" id="sit" type="button"><span>Take a seat</span></button>
+    <p class="note" data-f="sit-note">No wallet needed. A round takes 87 seconds.</p>
+  </div>
+</header>
+
+<main>
+  <section class="game" id="game" hidden aria-label="Your table">
+    <div class="game-bar">
+      <p class="game-where"><strong data-f="g-table">Table</strong> <span data-f="g-round"></span></p>
+      <p class="game-clock"><span data-f="g-phase"></span> <strong data-f="g-clock"></strong></p>
+    </div>
+    <div class="game-slot" id="game-slot"></div>
+
+    <div class="panel trade" id="trade">
+      <dl class="position">
+        <div><dt>Play money</dt><dd data-f="cash">1.000 SOL</dd></div>
+        <div><dt>Holding</dt><dd data-f="held">0 tokens</dd></div>
+        <div><dt>Worth now</dt><dd data-f="worth">1.000 SOL</dd></div>
+        <div class="result"><dt>Your result</dt><dd data-f="result">0.0%</dd></div>
+      </dl>
+      <div class="buttons" role="group" aria-label="Trade">
+        <button type="button" class="act buy" data-buy="100000000"><span>Buy 0.1 SOL</span><kbd>1</kbd></button>
+        <button type="button" class="act buy" data-buy="250000000"><span>Buy 0.25 SOL</span><kbd>2</kbd></button>
+        <button type="button" class="act buy" data-buy="500000000"><span>Buy 0.5 SOL</span><kbd>3</kbd></button>
+        <button type="button" class="act sell" data-sell="half"><span>Sell half</span><kbd>H</kbd></button>
+        <button type="button" class="act sell" data-sell="all"><span>Sell all</span><kbd>S</kbd></button>
+      </div>
+      <p class="trade-status" data-f="trade-status" role="status" aria-live="polite"></p>
+    </div>
+
+    <div class="panel lobby" id="lobby" hidden>
+      <p class="lobby-big" data-f="lobby-big">The round starts soon</p>
+      <p data-f="lobby-text">You have 1 SOL of play money. When the round starts, a random draw picks a launch nobody here has seen, and its trades start playing.</p>
+    </div>
+
+    <div class="panel reveal" id="reveal" hidden>
+      <p class="reveal-kicker" data-f="r-kicker">It was</p>
+      <p class="reveal-coin"><span data-f="r-symbol"></span> <span class="reveal-name" data-f="r-name"></span></p>
+      <p class="reveal-when" data-f="r-when"></p>
+      <ul class="reveal-facts">
+        <li data-f="r-dev"></li>
+        <li data-f="r-peak"></li>
+        <li data-f="r-buyers"></li>
+      </ul>
+      <p class="reveal-you" data-f="r-you"></p>
+      <p class="reveal-prize" data-f="r-prize"></p>
+      <p class="reveal-links" data-f="r-links"></p>
+      <button class="ts-button again" id="again" type="button"><span>Play the next launch</span></button>
+    </div>
+
+    <div class="panel tape">
+      <h2>Trades</h2>
+      <ol class="tape-list" data-f="tape"></ol>
+    </div>
+
+    <div class="panel seats">
+      <h2>At the table</h2>
+      <ol class="seat-list" data-f="seats"></ol>
+      <p class="seats-note" data-f="seats-note">Other players' positions stay hidden until the bell.</p>
+    </div>
+  </section>
+
+  <section class="how" id="how" aria-labelledby="how-h">
+    <h2 id="how-h">One launch, 87 seconds</h2>
+    <ol class="steps">
+      <li><strong>Sit down.</strong> A round starts 20 seconds after the first player sits, or as soon as all six seats fill. Everyone starts with 1 SOL of play money.</li>
+      <li><strong>A random draw picks the launch.</strong> MagicBlock's verifiable random function picks one recorded launch that hasn't been played yet. Its name stays hidden.</li>
+      <li><strong>The tape plays.</strong> Every real trade from the launch's first 15 minutes, in order, including the dev's.</li>
+      <li><strong>You trade the same curve.</strong> Your buys and sells move the price for every real buyer after you. Fees are pump.fun's: 1.25% each way.</li>
+      <li><strong>The bell.</strong> The coin is unmasked with what really happened. The best player, if they finished up, gets 0.02 devnet SOL, paid on Solana seconds later.</li>
+    </ol>
+    <figure class="clockbar">
+      <figcaption>How 15 minutes of a launch fit into 87 seconds</figcaption>
+      <div class="clockbar-track">
+        <div class="seg seg-0" style="--w:30"><strong>Real time</strong><span>first 30 seconds</span></div>
+        <div class="seg seg-1" style="--w:18"><strong>5x</strong><span>until minute 2</span></div>
+        <div class="seg seg-2" style="--w:39"><strong>20x</strong><span>until minute 15</span></div>
+      </div>
+      <p class="clockbar-note">The same clock for every launch, so the speed never hints at what comes next.</p>
+    </figure>
+  </section>
+
+  <section class="tables" id="tables" aria-labelledby="tables-h">
+    <h2 id="tables-h">Tables right now</h2>
+    <ol class="table-list" data-f="table-list"></ol>
+  </section>
+
+  <section class="sealed" id="sealed" aria-labelledby="sealed-h">
+    <h2 id="sealed-h">Nobody can read the next trade, not even us</h2>
+    <p class="lede">If the coming trades sat in a normal account, anyone could read them off the chain and buy every pump before it happens. So the tape lives in MagicBlock's Private Ephemeral Rollup, a validator running inside a hardware enclave, in an account with no readers. The game program releases each trade when its moment comes. We sealed the tape ourselves, and after the seal we can't read it either.</p>
+    <table class="checks">
+      <caption>What an outsider got back when asking for the tape. Tested on 19 Dec 2026, logged in and not.</caption>
+      <tbody>
+        <tr><th scope="row">Read the account</th><td>Nothing</td></tr>
+        <tr><th scope="row">Read it in a batch</th><td>Nothing</td></tr>
+        <tr><th scope="row">List the game's accounts</th><td>Not listed</td></tr>
+        <tr><th scope="row">Simulate a transaction and ask for it back</th><td>Nothing</td></tr>
+        <tr><th scope="row">Its transaction history</th><td>None</td></tr>
+        <tr><th scope="row">The upload transactions, by signature</th><td>Hidden</td></tr>
+        <tr><th scope="row">Subscribe to its changes</th><td>No updates</td></tr>
+      </tbody>
+    </table>
+    <p class="aside">Anyone can run the same check. It needs no keys: <code>node scripts/seal-check.ts 9</code> in the code's <code>web</code> folder.</p>
+  </section>
+
+  <section class="buyers" id="buyers" aria-labelledby="buyers-h">
+    <h2 id="buyers-h" data-f="buyers-h">About 1 in 4 real buyers ended in profit</h2>
+    <div class="buyers-grid">
+      <p class="figure"><strong data-f="buyers-figure">218 of 842</strong> <span data-f="buyers-figure-note">real buyers were up when their launch's 15 minutes ended</span></p>
+      <figure class="devbars">
+        <figcaption data-f="dev-caption">When each dev first sold, in seconds after launch</figcaption>
+        <ol class="devbars-list" data-f="dev-bars"></ol>
+        <p class="devbars-note" data-f="dev-note"></p>
+      </figure>
+    </div>
+    <p class="source" data-f="buyers-source">Measured by us on 19 Dec 2026.</p>
+  </section>
+
+  <section class="launches" id="launches" aria-labelledby="launches-h">
+    <h2 id="launches-h">Real launches, recorded from their first second</h2>
+    <p class="lede">We record new pump.fun launches live, every trade with its signature. A launch makes it into the game only if each trade's price follows from the one before, so nothing is missing. It also needs at least 80 trades and 10 buyers, and it can't be a Mayhem Mode coin, whose automated trades don't add up on the curve.</p>
+    <p>Before any round, we measure what really happened to every launch and publish one salted fingerprint per launch. When a launch is played, its record comes out, and anyone can fingerprint it and find it in the list.</p>
+    <p class="aside"><a href="/data/outcomes.sha256" data-f="hash-count">The fingerprints</a></p>
+  </section>
+
+  <section class="proof" id="proof" aria-labelledby="proof-h">
+    <h2 id="proof-h">Every round ends on Solana</h2>
+    <p class="lede">At the bell, the table's results are committed to Solana devnet, and the prize is paid in the same transaction. Each round also publishes the fingerprint of the tape it replayed, so anyone can rebuild that tape from mainnet and compare.</p>
+    <ol class="rounds" data-f="rounds"></ol>
+  </section>
+
+  <section class="limits" id="limits" aria-labelledby="limits-h">
+    <h2 id="limits-h">What it doesn't do</h2>
+    <ul>
+      <li>The game runs on Solana devnet and MagicBlock's devnet rollup. The prize is devnet SOL, which has no market value. Only the replayed trades come from mainnet.</li>
+      <li>We recorded and prepared the tapes, so we could recognize a launch once it starts. We never play, and the prize pool is ours.</li>
+      <li>A player could try to recognize a coin from its first trades and look it up on mainnet. The seal stops reading ahead from the chain, not that.</li>
+      <li>Mayhem Mode launches are left out, and so are launches with fewer than 80 trades or 10 buyers.</li>
+      <li>Each launch plays once, and a table seats six.</li>
+      <li>Rounds marked "test bots" were played by our own scripts, not by people.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>Built for Solana Blitz v11 with MagicBlock's Ephemeral Rollups and VRF.</p>
+  <p data-f="wallet-line"></p>
+  <p data-f="code-line"></p>
+</footer>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

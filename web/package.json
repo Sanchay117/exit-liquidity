@@ -4,16 +4,22 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
     "house": "node scripts/house.ts",
     "play": "node scripts/play.ts"
   },
   "dependencies": {
     "@magicblock-labs/ephemeral-rollups-sdk": "0.20.1",
     "@solana/web3.js": "1.99.0",
-    "buffer": "6.0.3"
+    "bs58": "6.0.0",
+    "buffer": "6.0.3",
+    "tweetnacl": "1.0.3"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vite": "8.4.4"
   }
 }

@@ -11,3 +11,5 @@ data/live/
 
 # Local onboarding notes for Claude, not for the public repo
 CLAUDE.md
+web/.taste-skill/
+.claude/

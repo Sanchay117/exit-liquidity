@@ -1,0 +1,695 @@
+// The game in the browser: watch a table, take a seat, trade, hear the bell,
+// see the coin unmasked and the prize paid on Solana.
+import type { Connection } from "@solana/web3.js";
+import * as X from "../chain/exit.ts";
+import { TableFeed, LIVE, REVEAL, type RoundView } from "./feed.ts";
+import { drawChart } from "./chart.ts";
+import { anon, base, browserWallet, login, sendTx, sleep, teeWith } from "./net.ts";
+import { TABLES, REPO_URL, explorerAddress, explorerTx, pumpCoin } from "./config.ts";
+import { clock, pct, realTime, short, sol, speedAt, text, times, tokens, utc } from "./format.ts";
+
+const IDLE = 0, LOBBY = 1, DRAWING = 2;
+const U64_MAX = 18446744073709551615n;
+
+const f = (name: string) => document.querySelector<HTMLElement>(`[data-f="${name}"]`);
+const el = <T extends Element = HTMLElement>(id: string) => document.getElementById(id) as unknown as T;
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const wallet = browserWallet();
+const feeds = new Map<number, TableFeed>();
+let focus = TABLES[0];
+let pinned = false;
+let tee: Connection | null = null;
+let seated: { id: number; seat: number; round: bigint } | null = null;
+let mySeat: X.Seat | null = null;
+let joining = false;
+let queued = false;
+let trading = false;
+let tradeNote = "";
+const mine = new Set<bigint>();
+const checked = new Set<bigint>();
+const expect: { buy: boolean; amount: bigint }[] = [];
+const payouts = new Map<string, string>();
+const lookingUp = new Set<string>();
+let mode: "intro" | "game" = "intro";
+/** The last recorded round on each table, with the real launch's price path. */
+const lastRecord = new Map<number, RoundRecord>();
+/** The last round this browser played, kept after the table moves on. */
+let lastPlayed: { id: number; table: X.Table; seat: number } | null = null;
+
+function playerName(): string {
+  const saved = localStorage.getItem("exit-liquidity.name");
+  if (saved) return saved;
+  const a = ["calm", "bold", "quick", "lucky", "sly", "brave", "keen", "wild", "cool", "sharp"];
+  const b = ["fox", "otter", "crow", "lynx", "hare", "wolf", "owl", "seal", "moth", "yak"];
+  const pick = (l: string[]) => l[Math.floor(Math.random() * l.length)];
+  const n = `${pick(a)}${pick(b)}${10 + Math.floor(Math.random() * 90)}`;
+  localStorage.setItem("exit-liquidity.name", n);
+  return n;
+}
+
+// ───────────── time ─────────────
+const nowMs = (v: RoundView) =>
+  v.table.status === LIVE ? Math.min(v.table.endMs, v.table.elapsedMs + (Date.now() - v.at)) : v.table.elapsedMs;
+const phaseLeft = (t: X.Table, ms: number) => Math.max(0, t.phaseTs * 1000 + ms - Date.now());
+const speedLabel = (ms: number) => (speedAt(ms) === 1 ? "real time" : `${speedAt(ms)}x speed`);
+const taken = (t: X.Table) => t.seats.filter((s) => s.occupied).length;
+const mineAt = (t: X.Table) => t.seats.findIndex((s) => s.occupied && s.player.equals(wallet.publicKey));
+
+// ───────────── the board (chart + caption), shared by both views ─────────────
+function renderBoard(v: RoundView | undefined) {
+  const svg = el<SVGSVGElement>("chart");
+  if (!v) {
+    drawChart(svg, { points: [], marks: [], endMs: 0, nowMs: 0, live: false, empty: "" });
+    return;
+  }
+  const t = v.table;
+  const now = nowMs(v);
+  const name = `Table ${v.id}`;
+  const inGame = mode === "game";
+  let status = "", right = "", foot = "", empty = "";
+  let points = v.points, marks = v.marks;
+  switch (t.status) {
+    case IDLE: {
+      status = inGame && t.revealSymbol ? `It was ${t.revealSymbol}` : `${name} is open. A round starts when someone sits down.`;
+      empty = "Waiting for players";
+      const rec = lastRecord.get(v.id);
+      if (v.points.length === 0 && rec?.path?.length) {
+        // Nobody watched the last round from this page: show how that launch really went.
+        points = rec.path.map(([t, m]) => ({ t, m }));
+        marks = rec.path.flatMap(([t, m, fl], i) => (fl & 1 ? [{ t, m, seq: BigInt(i), flags: X.F_DEV | (fl & 2 ? X.F_BUY : 0), who: 0, sol: 0n, tokens: 0n }] : []));
+        foot = `Shown: how ${rec.symbol}, the last launch played here, really went. ${rec.devSoldS === null ? "Its dev didn't sell in 15 minutes." : `Its dev first sold ${rec.devSoldS} seconds after launch.`} ${rec.inProfit} of its ${rec.buyers} real buyers ended in profit.`;
+      } else if (t.revealSymbol && !inGame) {
+        foot = `Last round here was ${t.revealSymbol}. ${devLine(t)} ${t.revealInProfit} of its ${t.revealBuyers} real buyers ended in profit.`;
+      }
+      break;
+    }
+    case LOBBY:
+      status = inGame ? "" : `${name}: round ${t.round} starts in ${clock(phaseLeft(t, t.lobbyMs))}`;
+      right = inGame ? "" : `${taken(t)} of 6 seats taken`;
+      empty = "The launch is drawn when the round starts";
+      points = [];
+      marks = [];
+      break;
+    case DRAWING:
+      status = inGame ? "" : `${name}: drawing a launch at random`;
+      right = inGame ? "" : `${taken(t)} of 6 seats taken`;
+      empty = "Drawing a launch nobody here has seen";
+      points = [];
+      marks = [];
+      break;
+    case LIVE:
+      status = inGame ? "Name hidden until the bell" : `${name}, round ${t.round}: ${clock(t.endMs - now)} left. Name hidden until the bell.`;
+      right = `${clock(realTime(now))} after launch, ${speedLabel(now)}`;
+      break;
+    case REVEAL:
+      status = inGame ? `It was ${t.revealSymbol || "a launch"}` : `${name}, round ${t.round}: it was ${t.revealSymbol || "a launch"}`;
+      right = inGame ? "" : `Next round opens in ${clock(phaseLeft(t, t.revealMs))}`;
+      foot = inGame ? "" : `${devLine(t)} ${t.revealInProfit} of its ${t.revealBuyers} real buyers ended in profit.`;
+      break;
+  }
+  text(f("status"), status);
+  text(f("realtime"), right);
+  text(f("foot"), foot);
+  drawChart(svg, { points, marks, endMs: t.endMs, nowMs: now, live: t.status === LIVE, mine, empty });
+}
+
+const devLine = (t: X.Table) =>
+  t.revealDevSoldS === X.NEVER ? "Its dev didn't sell in the first 15 minutes." : `Its dev first sold ${t.revealDevSoldS} seconds after launch.`;
+
+// ───────────── the game view ─────────────
+function renderGame(v: RoundView) {
+  const t = v.table;
+  const s = seated && seated.id === v.id ? seated : null;
+  const inRound = !!s && s.round === t.round && t.status !== IDLE;
+  const now = nowMs(v);
+  text(f("g-table"), `Table ${v.id}`);
+  text(f("g-round"), t.round > 0n ? `round ${t.round}` : "");
+  const phase = { [IDLE]: "Open", [LOBBY]: "Starts in", [DRAWING]: "Drawing a launch", [LIVE]: "Live", [REVEAL]: "The bell rang" }[t.status] ?? "";
+  text(f("g-phase"), phase);
+  text(f("g-clock"), t.status === LOBBY ? clock(phaseLeft(t, t.lobbyMs)) : t.status === LIVE ? `${clock(t.endMs - now)} left` : "");
+
+  const showReveal = (t.status === REVEAL && inRound) || (t.status === IDLE && lastPlayed?.id === v.id) || (t.status === REVEAL && !s);
+  const showLobby = !showReveal && (t.status === LOBBY || t.status === DRAWING || (t.status === IDLE && !inRound));
+  el("reveal").hidden = !showReveal;
+  el("lobby").hidden = !showLobby;
+  el("trade").hidden = showReveal || showLobby;
+
+  if (showLobby) {
+    text(f("lobby-big"), t.status === DRAWING ? "Drawing a launch at random" : t.status === LOBBY ? `The round starts in ${clock(phaseLeft(t, t.lobbyMs))}` : "Waiting for the table");
+    text(f("lobby-text"), t.status === DRAWING
+      ? "MagicBlock's verifiable random function is picking one recorded launch that hasn't been played. Its name stays hidden until the bell."
+      : `You're in seat ${(s?.seat ?? 0) + 1} with ${sol(t.startCash, 0)} SOL of play money. ${taken(t)} of 6 seats taken; the round starts early if all six fill.`);
+  }
+
+  // Position and trade buttons.
+  const seat = mySeat && s && mySeat.round === t.round ? mySeat : null;
+  const cash = seat?.cash ?? t.startCash;
+  const held = seat?.tokens ?? 0n;
+  let worth = cash;
+  if (held > 0n) {
+    const gross = X.quoteSell(t.x, t.y, held);
+    worth += gross - (gross * BigInt(t.feeBps)) / 10000n;
+  }
+  const bps = t.startCash > 0n ? Number(((worth - t.startCash) * 10000n) / t.startCash) : 0;
+  text(f("cash"), `${sol(cash)} SOL`);
+  text(f("held"), held > 0n ? `${tokens(held)} tokens` : "Nothing");
+  text(f("worth"), `${sol(worth)} SOL`);
+  text(f("result"), pct(bps));
+  f("result")?.parentElement?.setAttribute("data-sign", bps > 0 ? "up" : bps < 0 ? "down" : "flat");
+  const canTrade = t.status === LIVE && inRound && !trading && now < t.endMs;
+  document.querySelectorAll<HTMLButtonElement>("[data-buy]").forEach((b) => {
+    b.disabled = !canTrade || BigInt(b.dataset.buy!) > cash;
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-sell]").forEach((b) => {
+    b.disabled = !canTrade || held === 0n;
+  });
+  text(f("trade-status"), tradeNote || (t.status === LIVE && !inRound ? "You're watching this round. You'll get a seat in the next one." : ""));
+
+  renderTape(v);
+  renderSeats(t, s?.seat ?? -1, inRound);
+  if (showReveal) {
+    const snap = t.status === REVEAL ? t : lastPlayed?.table ?? t;
+    renderReveal(v.id, snap, inRound || lastPlayed?.id === v.id ? (s?.seat ?? lastPlayed?.seat ?? -1) : -1, t.status);
+  }
+}
+
+function renderTape(v: RoundView) {
+  const ol = f("tape");
+  if (!ol) return;
+  const rows = v.marks.slice(-40).reverse();
+  const html = rows
+    .map((m) => {
+      const buy = (m.flags & X.F_BUY) !== 0;
+      const dev = (m.flags & X.F_DEV) !== 0;
+      const player = (m.flags & X.F_PLAYER) !== 0;
+      const me = mine.has(m.seq);
+      const who = dev ? "Dev" : me ? "You" : player ? "A player" : `Wallet ${m.who}`;
+      const what = buy ? `bought ${sol(m.sol, 3)} SOL` : `sold for ${sol(m.sol, 3)} SOL`;
+      const cls = dev ? "dev" : me ? "me" : player ? "player" : "";
+      return `<li class="${cls}${buy ? " buy" : " sell"}"><span class="tt">${clock(realTime(m.t))}</span><span class="tw">${who}</span><span class="ta">${what}</span><span class="tm">${times(m.m)}</span></li>`;
+    })
+    .join("");
+  if (ol.dataset.last !== String(v.marks.at(-1)?.seq ?? "") || ol.dataset.mine !== String(mine.size)) {
+    ol.innerHTML = html || `<li class="empty">Trades appear here when the round starts.</li>`;
+    ol.dataset.last = String(v.marks.at(-1)?.seq ?? "");
+    ol.dataset.mine = String(mine.size);
+  }
+}
+
+function renderSeats(t: X.Table, me: number, inRound: boolean) {
+  const ol = f("seats");
+  if (!ol) return;
+  const revealed = t.status === REVEAL;
+  const seats = t.seats.map((s, i) => ({ s, i })).filter(({ s }) => s.occupied);
+  if (revealed) seats.sort((a, b) => a.s.rank - b.s.rank);
+  const html = seats
+    .map(({ s, i }) => {
+      const you = i === me && inRound;
+      const result = revealed ? `<span class="sr">${pct(s.pnlBps)}</span><span class="sb">beat ${s.beat}</span>` : `<span class="sr hidden-pos">hidden</span>`;
+      const won = revealed && i === t.winner ? `<span class="sw">Won ${sol(t.prize, 2)} devnet SOL</span>` : "";
+      return `<li class="${you ? "you" : ""}"><span class="sn">${esc(s.name || "player")}${you ? " (you)" : ""}</span>${result}${won}</li>`;
+    })
+    .join("");
+  const key = `${t.status}:${t.round}:${seats.map(({ s, i }) => `${i}${s.name}${s.pnlBps}`).join(",")}:${me}`;
+  if (ol.dataset.key !== key) {
+    ol.innerHTML = html || `<li class="empty">Nobody is seated yet.</li>`;
+    ol.dataset.key = key;
+  }
+  text(f("seats-note"), revealed ? "Every position is public now." : "Other players' positions stay hidden until the bell.");
+}
+
+function renderReveal(id: number, t: X.Table, seat: number, status: number) {
+  text(f("r-kicker"), "It was");
+  text(f("r-symbol"), t.revealSymbol || "a launch");
+  text(f("r-name"), t.revealName && t.revealName.toLowerCase() !== t.revealSymbol.toLowerCase() ? t.revealName : "");
+  text(f("r-when"), t.revealT0 ? `Launched on pump.fun ${utc(t.revealT0)}` : "");
+  text(f("r-dev"), devLine(t));
+  text(f("r-peak"), `It peaked at ${(t.revealPeakX100 / 100).toFixed(2)}x its starting price.`);
+  text(f("r-buyers"), `${t.revealInProfit} of its ${t.revealBuyers} real buyers ended in profit.`);
+  const s = seat >= 0 ? t.seats[seat] : null;
+  const players = t.seats.filter((x) => x.occupied).length;
+  text(
+    f("r-you"),
+    s && s.occupied
+      ? `You finished ${pct(s.pnlBps)}. That beats ${s.beat} of its ${t.revealBuyers} real buyers.${players > 1 ? (s.rank === 0 ? " Best at the table." : ` Place ${s.rank + 1} of ${players} here.`) : ""}`
+      : "",
+  );
+  const key = `${id}:${t.round}`;
+  const paid = payouts.get(key);
+  const prize = f("r-prize");
+  if (prize) {
+    let html: string;
+    if (t.winner === X.NO_SEAT) {
+      html = "Nobody at the table finished up, so no prize this round.";
+      if (paid?.startsWith("commit:")) html += ` <a href="${explorerTx(paid.slice(7))}" target="_blank" rel="noopener">Results on Solana</a>`;
+    } else {
+      const w = t.seats[t.winner];
+      const who = t.winner === seat ? "You win" : `${esc(w?.name || "The winner")} wins`;
+      html = `${who} ${sol(t.prize, 2)} devnet SOL. `;
+      html += paid && !paid.startsWith("commit:")
+        ? `<a href="${explorerTx(paid)}" target="_blank" rel="noopener">Paid on Solana</a>`
+        : `<span class="pending">Paying on Solana…</span>`;
+    }
+    if (prize.dataset.html !== html) {
+      prize.innerHTML = html;
+      prize.dataset.html = html;
+    }
+  }
+  const links = f("r-links");
+  if (links && t.revealMint) {
+    const mint = t.revealMint.toBase58();
+    const html = `<a href="${pumpCoin(mint)}" target="_blank" rel="noopener">The coin on pump.fun</a> · Tape fingerprint <code title="${t.revealHash}">${t.revealHash.slice(0, 12)}</code>`;
+    if (links.dataset.html !== html) {
+      links.innerHTML = html;
+      links.dataset.html = html;
+    }
+  }
+  const again = el<HTMLButtonElement>("again");
+  again.disabled = status === REVEAL || joining;
+  text(again.querySelector("span"), status === REVEAL ? `Next launch in ${clock(phaseLeft(t, t.revealMs))}` : "Play the next launch");
+  void lookUpResult(id, t);
+}
+
+/** Find the Solana transaction that carried this round's results (and prize). */
+async function lookUpResult(id: number, t: X.Table) {
+  const key = `${id}:${t.round}`;
+  if (payouts.has(key) || lookingUp.has(key)) return;
+  lookingUp.add(key);
+  try {
+    const table = X.tablePda(id);
+    for (let i = 0; i < 45; i++) {
+      if (t.winner !== X.NO_SEAT) {
+        const p = await base.getAccountInfo(X.prizePda(table));
+        if (p && X.decodePrize(p.data).lastRound >= t.round) {
+          const sigs = await base.getSignaturesForAddress(X.prizePda(table), { limit: 1 });
+          if (sigs[0]) payouts.set(key, sigs[0].signature);
+          return;
+        }
+      } else {
+        const b = await base.getAccountInfo(table);
+        if (b && X.decodeTable(b.data).round >= t.round) {
+          const sigs = await base.getSignaturesForAddress(table, { limit: 1 });
+          if (sigs[0]) payouts.set(key, `commit:${sigs[0].signature}`);
+          return;
+        }
+      }
+      await sleep(2000);
+    }
+  } catch {
+    /* the next render tries again */
+  } finally {
+    lookingUp.delete(key);
+    schedule();
+  }
+}
+
+// ───────────── tables list ─────────────
+function renderTables() {
+  const ol = f("table-list");
+  if (!ol) return;
+  for (const id of TABLES) {
+    let li = ol.querySelector<HTMLLIElement>(`li[data-id="${id}"]`);
+    if (!li) {
+      li = document.createElement("li");
+      li.dataset.id = String(id);
+      li.innerHTML = `<span class="tl-name">Table ${id}</span><span class="tl-state"></span><span class="tl-left"></span><span class="tl-do"><button type="button" class="link" data-watch="${id}">Watch</button><button type="button" class="link" data-sit="${id}">Sit here</button></span>`;
+      ol.append(li);
+    }
+    const t = feeds.get(id)?.view?.table;
+    const v = feeds.get(id)?.view;
+    let state = "Connecting";
+    if (t && v) {
+      state = t.status === IDLE ? "Open, nobody seated"
+        : t.status === LOBBY ? `Starting in ${clock(phaseLeft(t, t.lobbyMs))}, ${taken(t)} seated`
+        : t.status === DRAWING ? "Drawing a launch"
+        : t.status === LIVE ? `Live, ${clock(t.endMs - nowMs(v))} left, ${taken(t)} playing`
+        : `Unmasked: ${t.revealSymbol}`;
+    }
+    text(li.querySelector(".tl-state"), state);
+    text(li.querySelector(".tl-left"), t ? `${t.nLaunches - t.played} of ${t.nLaunches} launches left` : "");
+    li.classList.toggle("focused", id === focus);
+    const sitBtn = li.querySelector<HTMLButtonElement>("[data-sit]")!;
+    sitBtn.disabled = !t || !(t.status === IDLE || t.status === LOBBY) || taken(t) >= 6 || t.played >= t.nLaunches || !!seated;
+  }
+}
+
+// ───────────── seating and trading ─────────────
+function openTables(prefer?: number) {
+  const ok = TABLES.filter((id) => {
+    const t = feeds.get(id)?.view?.table;
+    return t && t.sealed && (t.status === IDLE || t.status === LOBBY) && taken(t) < 6 && t.played < t.nLaunches;
+  });
+  const rank = (id: number) => (id === prefer ? 0 : feeds.get(id)!.view!.table.status === LOBBY ? 1 : 2);
+  return ok.sort((a, b) => rank(a) - rank(b));
+}
+
+function sitNote(s: string) {
+  text(f("sit-note"), s);
+}
+
+async function sit(prefer?: number) {
+  if (joining) return;
+  joining = true;
+  el<HTMLButtonElement>("sit").disabled = true;
+  sitNote("Finding you a seat…");
+  try {
+    if (!tee) tee = teeWith(await login(wallet));
+    for (const id of openTables(prefer)) {
+      const t = feeds.get(id)!.view!.table;
+      for (let i = 0; i < X.SEATS; i++) {
+        if (t.seats[i].occupied) continue;
+        try {
+          await sendTx(tee, [X.joinIx(wallet.publicKey, X.tablePda(id), i, playerName())], wallet);
+        } catch (e) {
+          const m = String((e as Error).message);
+          if (/Seat taken/i.test(m)) continue;
+          if (/round is running|not ready|has been played/i.test(m)) break;
+          if (/Already seated/i.test(m)) {
+            await feeds.get(id)!.poll();
+            const k = mineAt(feeds.get(id)!.view!.table);
+            if (k >= 0) return seatAt(id, k);
+          }
+          throw e;
+        }
+        await feeds.get(id)!.poll();
+        return seatAt(id, i);
+      }
+    }
+    queued = true;
+    sitNote("Every table is mid-round. You'll get a seat as soon as one opens.");
+  } catch (e) {
+    sitNote(`Couldn't take a seat: ${String((e as Error).message).slice(0, 120)}. Try again.`);
+  } finally {
+    joining = false;
+    el<HTMLButtonElement>("sit").disabled = false;
+    schedule();
+  }
+}
+
+function seatAt(id: number, seat: number) {
+  const t = feeds.get(id)?.view?.table;
+  seated = { id, seat, round: t?.round ?? 0n };
+  queued = false;
+  lastPlayed = null;
+  mySeat = null;
+  tradeNote = "";
+  expect.length = 0;
+  focus = id;
+  pinned = true;
+  sitNote("No wallet needed. A round takes 87 seconds.");
+  setMode("game");
+  void refreshSeat();
+}
+
+async function refreshSeat() {
+  if (!seated || !tee) return;
+  try {
+    const a = await tee.getAccountInfo(X.seatPda(X.tablePda(seated.id), seated.seat), "processed");
+    if (a) mySeat = X.decodeSeat(a.data);
+  } catch {
+    /* try again on the next tick */
+  }
+  schedule();
+}
+
+async function trade(kind: "buy" | "sell", arg: bigint | "half" | "all") {
+  if (!seated || !tee || trading) return;
+  const v = feeds.get(seated.id)?.view;
+  if (!v || v.table.status !== LIVE) return;
+  trading = true;
+  tradeNote = "Sending…";
+  schedule();
+  const table = X.tablePda(seated.id);
+  try {
+    if (kind === "buy") {
+      const lamports = arg as bigint;
+      const fee = (lamports * BigInt(v.table.feeBps)) / 10000n;
+      expect.push({ buy: true, amount: lamports - fee });
+      await sendTx(tee, [X.buyIx(wallet.publicKey, table, seated.seat, lamports)], wallet);
+      tradeNote = `Bought with ${sol(lamports, 2)} SOL.`;
+    } else {
+      await refreshSeat();
+      const have = mySeat?.tokens ?? 0n;
+      const amount = arg === "all" ? have : have / 2n;
+      if (amount <= 0n) {
+        tradeNote = "Nothing to sell yet.";
+        return;
+      }
+      expect.push({ buy: false, amount });
+      await sendTx(tee, [X.sellIx(wallet.publicKey, table, seated.seat, arg === "all" ? U64_MAX : amount)], wallet);
+      tradeNote = arg === "all" ? "Sold everything." : "Sold half.";
+    }
+    void refreshSeat();
+    void feeds.get(seated.id)?.poll();
+  } catch (e) {
+    expect.pop();
+    tradeNote = `That trade didn't go through: ${String((e as Error).message).slice(0, 100)}.`;
+  } finally {
+    trading = false;
+    schedule();
+  }
+}
+
+/** Mark the player fills that are this browser's own trades. */
+function matchMine(v: RoundView) {
+  for (const m of v.marks) {
+    if (checked.has(m.seq) || !(m.flags & X.F_PLAYER)) continue;
+    checked.add(m.seq);
+    const buy = (m.flags & X.F_BUY) !== 0;
+    const i = expect.findIndex((e) => e.buy === buy && e.amount === (buy ? m.sol : m.tokens));
+    if (i >= 0) {
+      mine.add(m.seq);
+      expect.splice(i, 1);
+    }
+  }
+}
+
+// ───────────── modes ─────────────
+type Transition = { ready: Promise<void>; finished: Promise<void>; updateCallbackDone: Promise<void> };
+function setMode(next: "intro" | "game") {
+  if (mode === next) return;
+  mode = next;
+  const apply = () => {
+    document.body.dataset.mode = next;
+    el(next === "game" ? "game-slot" : "intro-slot").append(el("board"));
+    el("game").hidden = next !== "game";
+    if (next === "game") window.scrollTo({ top: 0 });
+    render();
+  };
+  const doc = document as Document & { startViewTransition?: (cb: () => void) => Transition };
+  if (doc.startViewTransition && !reduced()) {
+    const vt = doc.startViewTransition(apply);
+    for (const p of [vt.ready, vt.finished, vt.updateCallbackDone]) p.catch(() => {});
+  } else apply();
+}
+
+// ───────────── render loop ─────────────
+let queuedFrame = 0;
+function schedule() {
+  if (!queuedFrame) queuedFrame = requestAnimationFrame(() => {
+    queuedFrame = 0;
+    render();
+  });
+}
+
+function pickFocus() {
+  if (seated) return seated.id;
+  if (pinned) return focus;
+  const score = (id: number) => {
+    const t = feeds.get(id)?.view?.table;
+    if (!t) return -1;
+    return { [LIVE]: 5, [LOBBY]: 4, [DRAWING]: 4, [REVEAL]: 3, [IDLE]: 1 }[t.status] ?? 0;
+  };
+  return [...TABLES].sort((a, b) => score(b) - score(a))[0];
+}
+
+function render() {
+  focus = pickFocus();
+  const v = feeds.get(focus)?.view ?? undefined;
+  renderBoard(v);
+  if (seated && v) {
+    if (v.table.status === REVEAL && seated.round === v.table.round) {
+      lastPlayed = { id: v.id, table: v.table, seat: seated.seat };
+    }
+    if (v.table.status === IDLE && lastPlayed) {
+      seated = null; // the round is over; the reveal stays up until they play again
+      mySeat = null;
+    }
+  }
+  if (mode === "game" && v) renderGame(v);
+  renderTables();
+  const sit = el<HTMLButtonElement>("sit");
+  text(sit.querySelector("span"), seated ? "Back to your seat" : "Take a seat");
+  if (queued && openTables().length && !joining) void sit_();
+}
+const sit_ = () => sit();
+
+// ───────────── data files the site reads ─────────────
+interface Player { name: string; wallet: string; pnlBps: number; beat: number | null; rank: number | null }
+interface RoundRecord {
+  table: number; round: number; bellAt: string; by: "test" | "players" | "unknown";
+  players: Player[]; winner: string | null; prizeLamports: number;
+  symbol: string; name: string; mint: string; launchedAt: string | null;
+  devSoldS: number | null; inProfit: number; buyers: number; peak: number;
+  tapeSha256: string; tx: string | null; paid: boolean;
+  /** [game ms, price multiple, flags: 1 dev, 2 buy] */
+  path: [number, number, number][] | null;
+}
+interface Stats { measuredAt: string; launches: number; buyers: number; inProfit: number; devSoldS: (number | null)[] }
+
+const day = (s: string) => new Date(s).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+/** A small line of the real launch's price, dev sells marked. */
+function spark(path: RoundRecord["path"]) {
+  if (!path?.length) return "";
+  const W = 168, H = 44, end = 87_000;
+  let lo = Infinity, hi = -Infinity;
+  for (const [, m] of path) { lo = Math.min(lo, m); hi = Math.max(hi, m); }
+  lo = Math.min(lo, 1); hi = Math.max(hi, 1.05);
+  const x = (t: number) => 2 + (Math.min(t, end) / end) * (W - 4);
+  const y = (m: number) => 3 + ((hi - m) / (hi - lo)) * (H - 6);
+  const line = path.map(([t, m]) => `${x(t).toFixed(1)},${y(m).toFixed(1)}`).join(" ");
+  const dev = path.filter(([, , f]) => (f & 3) === 1).map(([t, m]) => `<circle cx="${x(t).toFixed(1)}" cy="${y(m).toFixed(1)}" r="2.6"/>`).join("");
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><line class="s-start" x1="0" x2="${W}" y1="${y(1).toFixed(1)}" y2="${y(1).toFixed(1)}"/><polyline points="${line}"/><g class="s-dev">${dev}</g></svg>`;
+}
+
+function roundItem(r: RoundRecord) {
+  const when = new Date(r.bellAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+  const who = r.by === "test" ? "our own test" : r.by === "players" ? `${r.players.length} ${r.players.length === 1 ? "player" : "players"}` : "";
+  const best = r.players.slice().sort((a, b) => b.pnlBps - a.pnlBps)[0];
+  const bestLine = best ? ` Best at the table: ${pct(best.pnlBps)}${best.beat !== null ? `, ahead of ${best.beat} of them` : ""}.` : "";
+  const prize = r.paid && r.winner ? ` ${esc(r.winner)} won ${sol(r.prizeLamports, 2)} devnet SOL.` : "";
+  const name = r.name && r.name.toLowerCase() !== r.symbol.toLowerCase() ? ` <span class="r-name">${esc(r.name)}</span>` : "";
+  const tx = r.tx ? `<a href="${explorerTx(r.tx)}" target="_blank" rel="noopener">${r.paid ? "Results and prize on Solana" : "Results on Solana"}</a> · ` : "";
+  return `<li>${spark(r.path)}<div class="r-body">
+    <p class="r-head"><strong>${esc(r.symbol)}</strong>${name}</p>
+    <p class="r-meta">Table ${r.table}, round ${r.round}, ${when} UTC${who ? `, ${who}` : ""}</p>
+    <p>${r.devSoldS === null ? "The dev didn't sell in 15 minutes." : `The dev first sold ${r.devSoldS} s after launch.`} ${r.inProfit} of ${r.buyers} real buyers ended in profit.${bestLine}${prize}</p>
+    <p class="r-links">${tx}<a href="${pumpCoin(r.mint)}" target="_blank" rel="noopener">The coin</a> · tape <code title="${r.tapeSha256}">${r.tapeSha256.slice(0, 12)}</code></p>
+  </div></li>`;
+}
+
+async function loadData() {
+  try {
+    const stats: Stats = await fetch("/data/stats.json").then((r) => r.json());
+    const oneIn = Math.round(stats.buyers / stats.inProfit);
+    text(f("buyers-h"), `About 1 in ${oneIn} real buyers ended in profit`);
+    text(f("buyers-figure"), `${stats.inProfit} of ${stats.buyers}`);
+    const sold = stats.devSoldS.filter((x): x is number => x !== null);
+    const buckets = [
+      { label: "under 5 s", n: sold.filter((s) => s < 5).length },
+      { label: "5 to 15 s", n: sold.filter((s) => s >= 5 && s < 15).length },
+      { label: "15 to 60 s", n: sold.filter((s) => s >= 15 && s < 60).length },
+      { label: "1 minute or later", n: sold.filter((s) => s >= 60).length },
+      { label: "not in 15 minutes", n: stats.devSoldS.length - sold.length },
+    ];
+    const max = Math.max(...buckets.map((b) => b.n), 1);
+    const bars = f("dev-bars");
+    if (bars) bars.innerHTML = buckets.map((b, i) => `<li${i === 0 ? ' class="lead"' : ""}><span class="db-label">${b.label}</span><span class="db-bar" style="--v:${b.n / max}"></span><span class="db-n">${b.n}</span></li>`).join("");
+    text(f("dev-caption"), `When each dev first sold, out of ${stats.launches} launches`);
+    text(f("dev-note"), `${buckets[0].n} of ${stats.launches} devs started selling within 5 seconds of launch.`);
+    text(f("buyers-source"), `Measured by us on ${day(stats.measuredAt)} across ${stats.launches} recorded launches. Each launch's window is its first 15 minutes. A real buyer is up if what they got back, plus what they still held valued at a sell at the end, beat what they paid, fees included. Wallets that sold more than they bought are left out.`);
+  } catch {
+    /* keep the text in the page */
+  }
+  try {
+    const hashes = await fetch("/data/outcomes.sha256").then((r) => r.text());
+    const n = hashes.split("\n").filter((l) => /^[0-9a-f]{64}$/.test(l.trim())).length;
+    text(f("hash-count"), `The ${n} fingerprints`);
+  } catch {
+    /* ignore */
+  }
+  try {
+    const rounds: RoundRecord[] = await fetch("/data/rounds.json").then((r) => r.json());
+    for (const r of rounds) {
+      const prev = lastRecord.get(r.table);
+      if (!prev || prev.round < r.round) lastRecord.set(r.table, r);
+    }
+    const ol = f("rounds");
+    if (ol) ol.innerHTML = rounds.length ? rounds.slice().reverse().map(roundItem).join("") : `<li class="empty">No rounds yet.</li>`;
+    schedule();
+  } catch {
+    /* ignore */
+  }
+}
+
+// ───────────── start ─────────────
+export function start() {
+  for (const id of TABLES) {
+    const feed = new TableFeed(id, anon);
+    feed.onChange = (v) => {
+      if (seated && v.id === seated.id) {
+        matchMine(v);
+        if (seated.round === 0n || (v.table.status === LOBBY && v.table.round > seated.round && mineAt(v.table) >= 0)) seated.round = v.table.round;
+      } else if (!seated && v.table.status !== IDLE && v.table.status !== REVEAL) {
+        const k = mineAt(v.table);
+        if (k >= 0) {
+          // Back after a refresh: this browser is already seated here.
+          seated = { id: v.id, seat: k, round: v.table.round };
+          void login(wallet).then((tok) => {
+            tee = teeWith(tok);
+            setMode("game");
+            void refreshSeat();
+          });
+        }
+      }
+      schedule();
+    };
+    feed.onError = () => text(f("status"), "Reconnecting to the table…");
+    feeds.set(id, feed);
+    feed.start();
+  }
+  setInterval(() => {
+    if (seated) void refreshSeat();
+  }, 800);
+  setInterval(schedule, 250);
+  new ResizeObserver(() => schedule()).observe(el("board"));
+
+  el("sit").addEventListener("click", () => {
+    if (seated) setMode("game");
+    else void sit();
+  });
+  el("again").addEventListener("click", () => {
+    lastPlayed = null;
+    void sit(focus);
+  });
+  document.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
+    if (!b) return;
+    if (b.dataset.buy) void trade("buy", BigInt(b.dataset.buy));
+    else if (b.dataset.sell) void trade("sell", b.dataset.sell as "half" | "all");
+    else if (b.dataset.watch) {
+      focus = Number(b.dataset.watch);
+      pinned = true;
+      if (!seated) setMode("intro");
+      el("top").scrollIntoView({ behavior: reduced() ? "auto" : "smooth" });
+      schedule();
+    } else if (b.dataset.sit) void sit(Number(b.dataset.sit));
+  });
+  document.addEventListener("keydown", (e) => {
+    if (mode !== "game" || e.metaKey || e.ctrlKey || e.altKey) return;
+    if ((e.target as HTMLElement).closest("input, textarea, select")) return;
+    const k = e.key.toLowerCase();
+    const map: Record<string, () => void> = {
+      "1": () => trade("buy", 100_000_000n),
+      "2": () => trade("buy", 250_000_000n),
+      "3": () => trade("buy", 500_000_000n),
+      h: () => trade("sell", "half"),
+      s: () => trade("sell", "all"),
+    };
+    if (map[k]) {
+      e.preventDefault();
+      map[k]();
+    }
+  });
+
+  const w = wallet.publicKey.toBase58();
+  const line = f("wallet-line");
+  if (line) line.innerHTML = `Your browser wallet on devnet is <a href="${explorerAddress(w)}" target="_blank" rel="noopener">${short(w)}</a>. Prizes land there.`;
+  const code = f("code-line");
+  if (code) code.innerHTML = REPO_URL ? `Code: <a href="${REPO_URL}" target="_blank" rel="noopener">${REPO_URL.replace(/^https?:\/\//, "")}</a>` : "";
+  void loadData();
+  render();
+}

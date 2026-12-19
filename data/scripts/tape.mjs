@@ -217,3 +217,34 @@ export function buildVault(items) {
   });
   return v;
 }
+
+/** A played launch's real price path on the replay clock, for showing it after
+ *  the unmask. Same timing as encodeTape(); prices from the curve's own virtual
+ *  reserves after each trade. Returns [{ t: game ms, m: multiple of the start
+ *  price, dev, buy }], starting at { t: 0, m: 1 }. */
+export function pathOf(launch) {
+  const c = launch.create;
+  const { t0, endS } = windowOf(launch);
+  const trades = launch.trades.filter((t) => t.ts - t0 <= endS);
+  if (!trades.length) return [];
+  const slot0 = c.slot;
+  const last = trades.at(-1);
+  let msPerSlot = 400;
+  if (last.slot > slot0 && last.ts > t0) {
+    msPerSlot = Math.min(500, Math.max(350, ((last.ts - t0) * 1000) / (last.slot - slot0)));
+  }
+  const devs = new Set([c.user, c.creator]);
+  const f = trades[0];
+  const x0 = big(f.vSol) + (f.isBuy ? -big(f.sol) : big(f.sol));
+  const y0 = big(f.vTok) + (f.isBuy ? big(f.tokens) : -big(f.tokens));
+  const start = Number(x0) / Number(y0);
+  const out = [{ t: 0, m: 1, dev: false, buy: true }];
+  let prev = 0;
+  for (const t of trades) {
+    let ms = warp(Math.min(Math.round((t.slot - slot0) * msPerSlot), WINDOW_MS));
+    ms = Math.max(ms, prev);
+    prev = ms;
+    out.push({ t: ms, m: Number(big(t.vSol)) / Number(big(t.vTok)) / start, dev: devs.has(t.user), buy: t.isBuy });
+  }
+  return out;
+}
