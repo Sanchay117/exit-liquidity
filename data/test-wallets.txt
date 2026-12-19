@@ -1,3 +1,4 @@
 # Wallets we used to test rounds ourselves. Rounds where every player is one of
 # these (or a script bot named bot-...) are marked as our own tests on the site.
 CK3g7HPjjmXvT8HmRpd82CtTv9Tfraks2Uovi21Q7CRi # our browser test wallet, 19 Dec 2026
+6aaHg7dYMiLWMYPv9QkeDfpKU6DrxmfSSSRY9v6nHrqm # our browser test wallet, 20 Dec 2026
