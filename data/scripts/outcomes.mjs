@@ -168,12 +168,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const measuredAt = new Date().toISOString();
   writeJson(path.join(DATA_DIR, "private", "outcomes.json"), { measuredAt, windowS: WINDOW_S, launches: rows });
   const hashes = rows.map(outcomeHash).sort();
-  const day = (s) => s.slice(0, 10);
+  // No creation dates here: nothing public may help find a launch before it is played.
   const head = [
-    `# Exit Liquidity: the measured outcome of every recorded pump.fun launch, written down before any game ran.`,
-    `# ${rows.length} launches, created ${rows.length ? day(rows[0].createdAt) : "-"} to ${rows.length ? day(rows.at(-1).createdAt) : "-"} (UTC), measured ${measuredAt}.`,
+    `# Exit Liquidity: one fingerprint per measured pump.fun launch.`,
+    `# ${rows.length} launches, measured ${measuredAt}.`,
     `# Each line is sha256 of one launch's outcome record (JSON, with a private salt). After a launch is played,`,
-    `# its record is published and anyone can hash it and find the line here.`,
+    `# its record is published in data/revealed/ and anyone can hash it and find the line here.`,
+    `# Snapshots of this list are timestamped on Solana devnet: see data/stamps.jsonl.`,
   ];
   fs.writeFileSync(path.join(DATA_DIR, "outcomes.sha256"), [...head, ...hashes].join("\n") + "\n");
   for (const r of rows) {

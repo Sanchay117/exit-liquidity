@@ -30,6 +30,13 @@ const stats = {
   endedBelowHalfPeak: halfPeak,
   devSoldS,
   rule: L[0]?.rule ?? "",
+  // The latest devnet timestamp of the fingerprint list (web/scripts/stamp.ts).
+  stamp: (() => {
+    const log = path.join(root, "data/stamps.jsonl");
+    const all = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+    const s = all.at(-1);
+    return s ? { tx: s.tx, stampedAt: s.stampedAt, lines: s.lines, sha256: s.sha256 } : null;
+  })(),
 };
 fs.writeFileSync(path.join(out, "stats.json"), JSON.stringify(stats, null, 1) + "\n");
 fs.copyFileSync(path.join(root, "data/outcomes.sha256"), path.join(out, "outcomes.sha256"));
