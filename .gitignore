@@ -8,3 +8,6 @@ data/private/
 .env
 *.log
 data/live/
+
+# Local onboarding notes for Claude, not for the public repo
+CLAUDE.md
