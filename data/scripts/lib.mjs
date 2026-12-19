@@ -3,10 +3,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MAINNET, rpcClient } from "./rpc.mjs";
 
 export const DATA_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const CACHE_DIR = path.join(DATA_DIR, "cache");
-export const RPC = process.env.MAINNET_RPC || "https://solana-rpc.publicnode.com";
 export const GT = "https://api.geckoterminal.com/api/v2";
 export const PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 
@@ -16,41 +16,8 @@ export const DISC_COMPLETE = "5f72619cd42e9808"; // sha256("event:CompleteEvent"
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let rpcCalls = 0;
-export function rpcCount() {
-  return rpcCalls;
-}
-
-export async function rpc(method, params) {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    rpcCalls++;
-    let r;
-    try {
-      r = await fetch(RPC, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      });
-    } catch (e) {
-      await sleep(1000 * (attempt + 1));
-      continue;
-    }
-    if (r.status === 429 || r.status >= 500) {
-      await sleep(Math.min(15000, 1200 * 2 ** attempt));
-      continue;
-    }
-    const j = await r.json();
-    if (j.error) {
-      if (j.error.code === -32429 || /rate|too many/i.test(j.error.message || "")) {
-        await sleep(Math.min(15000, 1200 * 2 ** attempt));
-        continue;
-      }
-      throw new Error(method + " " + JSON.stringify(j.error));
-    }
-    return j.result;
-  }
-  throw new Error(method + " gave up after retries");
-}
+export const rpc = rpcClient(MAINNET);
+export const rpcCount = () => rpc.calls;
 
 export async function gt(p) {
   for (let attempt = 0; attempt < 6; attempt++) {

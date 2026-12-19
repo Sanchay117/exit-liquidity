@@ -22,19 +22,33 @@ const MIN_BUYERS = Number(process.env.MIN_BUYERS || 10);
 // Coins with these in their name or symbol are left out of the game.
 const BLOCK = [
   "nigg", "nig ", "fag", "retard", "rape", "nazi", "hitler", "kike", "porn", "pedo", "nsfw", "sex",
-  "cock", "dick", "pussy", "cum", "jew", "isis", "kkk", "slut", "whore", "tits", "anal",
+  "cock", "dick", "pussy", "cum", "jew", "isis", "kkk", "slut", "whore", "tits", "anal", "fuck",
 ];
+// Short words that are only blocked on their own, not inside other words.
+const BLOCK_WORDS = ["ass", "butt", "shit"];
 const blocked = (s) => {
   const t = ` ${String(s ?? "").toLowerCase()} `;
-  return BLOCK.some((w) => t.includes(w));
+  return BLOCK.some((w) => t.includes(w)) || BLOCK_WORDS.some((w) => new RegExp(`\\b${w}\\b`).test(t));
 };
+
+// A launch another table already holds (and may have played) never goes into a new table.
+const inOtherVaults = new Set();
+for (const f of fs.readdirSync(path.join(DATA_DIR, "private"))) {
+  const m = f.match(/^vault-(.+)\.json$/);
+  if (!m || m[1] === label) continue;
+  for (const slot of readJson(path.join(DATA_DIR, "private", f), { slots: [] }).slots) inOtherVaults.add(slot.curve);
+}
 
 const outcomes = readJson(path.join(DATA_DIR, "private", "outcomes.json"), null);
 if (!outcomes) throw new Error("run outcomes.mjs first");
 
 const picked = [];
-const skipped = { fewTrades: 0, fewBuyers: 0, blocked: 0, missing: 0 };
+const skipped = { fewTrades: 0, fewBuyers: 0, blocked: 0, missing: 0, inOtherTable: 0 };
 for (const o of outcomes.launches) {
+  if (inOtherVaults.has(o.curve)) {
+    skipped.inOtherTable++;
+    continue;
+  }
   const launch = readJson(path.join(CACHE_DIR, o.curve + ".json"), null);
   if (!launch) {
     skipped.missing++;
