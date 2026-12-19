@@ -4,14 +4,18 @@
 //   node scripts/rounds.ts watch 1 9     keep doing that, and export after each new round
 //   node scripts/rounds.ts export        write public/data/rounds.json for the site
 //
+// sync also writes public/data/tables.json: each table's account after the last recorded
+// round, so the site can read newer rounds from Solana itself, starting from there.
+//
 // Records go to data/rounds.jsonl (public: only launches that were played). They are
-// rebuilt from each round's commit on Solana devnet (see commit-data.ts), so a round
+// rebuilt from each round's commit on Solana devnet (see src/chain/commits.ts), so a round
 // that ends while nothing of ours is running is picked up later.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as X from "../src/chain/exit.ts";
-import { CommitReader, devnet, replay, type Commit } from "./commit-data.ts";
+import { CommitReader, recordFrom, replay, type RoundRecord } from "../src/chain/commits.ts";
+import { DEVNET, rpcClient } from "../src/chain/rpc.ts";
 // @ts-ignore plain ESM helper shared with the data pipeline
 import { chainOrder, pathOf } from "../../data/scripts/tape.mjs";
 
@@ -19,22 +23,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const LOG = path.join(ROOT, "data/rounds.jsonl");
 const TEST_WALLETS = path.join(ROOT, "data/test-wallets.txt");
 const OUT = path.join(ROOT, "web/public/data/rounds.json");
-const REVEAL = 4;
-
-export interface Player { name: string; wallet: string; pnlBps: number; beat: number; rank: number; trades: number }
-export interface RoundRecord {
-  table: number; round: number; bellAt: string;
-  /** who played: only our own test wallets and bots, or at least one outside player */
-  by: "test" | "players" | "unknown";
-  /** how many of the players were ours */
-  ours: number;
-  players: Player[]; winner: string | null; prizeLamports: number;
-  symbol: string; name: string; mint: string; launchedAt: string | null;
-  devSoldS: number | null; inProfit: number; buyers: number; peak: number; graduated: boolean;
-  drawnBy: "vrf" | "fallback" | "unknown"; tapeSha256: string;
-  /** the transaction that committed the round, and the ones that carried its data */
-  tx: string; dataTxs: string[]; paid: boolean;
-}
+const TABLES_OUT = path.join(ROOT, "web/public/data/tables.json");
+const devnet = rpcClient(DEVNET);
 
 function readRounds(): RoundRecord[] {
   if (!fs.existsSync(LOG)) return [];
@@ -46,46 +36,21 @@ function testWallets(): Set<string> {
   return new Set(fs.readFileSync(TEST_WALLETS, "utf8").split("\n").map((l) => l.split("#")[0].trim()).filter(Boolean));
 }
 
-function recordFrom(id: number, c: Commit, t: X.Table, test: Set<string>): RoundRecord | null {
-  if (!t.revealMint || t.status !== REVEAL) return null;
-  const players: Player[] = t.seats
-    .filter((s) => s.occupied && s.round === t.round)
-    .map((s) => ({ name: s.name, wallet: s.player.toBase58(), pnlBps: s.pnlBps, beat: s.beat, rank: s.rank, trades: s.trades }))
-    .sort((a, b) => a.rank - b.rank);
-  const ours = players.filter((p) => p.name.startsWith("bot-") || test.has(p.wallet)).length;
-  // The prize counts only if this same transaction paid it.
-  const paid = c.logs.map((l) => l.match(/paid (\d+) lamports to the winner of round (\d+)/)).find((m) => m && Number(m[2]) === Number(t.round));
-  return {
-    table: id,
-    round: Number(t.round),
-    bellAt: new Date(t.phaseTs * 1000).toISOString(),
-    by: players.length === 0 ? "unknown" : ours === players.length ? "test" : "players",
-    ours,
-    players,
-    winner: paid && t.winner !== X.NO_SEAT ? t.seats[t.winner].name : null,
-    prizeLamports: paid ? Number(paid[1]) : 0,
-    symbol: t.revealSymbol,
-    name: t.revealName,
-    mint: t.revealMint.toBase58(),
-    launchedAt: t.revealT0 ? new Date(t.revealT0 * 1000).toISOString() : null,
-    devSoldS: t.revealDevSoldS === X.NEVER ? null : t.revealDevSoldS,
-    inProfit: t.revealInProfit,
-    buyers: t.revealBuyers,
-    peak: t.revealPeakX100 / 100,
-    graduated: (t.revealFlags & X.R_GRADUATED) !== 0,
-    drawnBy: t.revealFlags & X.R_VRF ? "vrf" : t.revealFlags & X.R_FALLBACK ? "fallback" : "unknown",
-    tapeSha256: t.revealHash,
-    tx: c.tx,
-    dataTxs: c.chunkTxs,
-    paid: !!paid,
-  };
+function saveTable(id: number, commits: number, lastTx: string | null, state: Buffer) {
+  const old = fs.existsSync(TABLES_OUT) ? JSON.parse(fs.readFileSync(TABLES_OUT, "utf8")) : { tables: [] };
+  const tables = [...old.tables.filter((t: { id: number }) => t.id !== id), { id, commits, lastTx, state: state.toString("base64") }].sort((a, b) => a.id - b.id);
+  const text = JSON.stringify({ ours: [...testWallets()], tables }) + "\n";
+  if (!fs.existsSync(TABLES_OUT) || fs.readFileSync(TABLES_OUT, "utf8") !== text) fs.writeFileSync(TABLES_OUT, text);
 }
 
 /** Bring one table's records up to date. Returns the rounds that are new. */
 async function sync(id: number, reader: CommitReader): Promise<RoundRecord[]> {
   const commits = await reader.read();
   if (reader.unreadable.length) console.log(`table ${id}: ${reader.unreadable.length} commits can't be read yet`);
-  if (!commits.length) return [];
+  if (!commits.length) {
+    saveTable(id, 0, null, (await reader.account()).data);
+    return [];
+  }
   if (commits.some((c, i) => c.id !== i + 1)) throw new Error(`commits ${commits.map((c) => c.id).join(",")} aren't 1 to ${commits.length}: one is missing`);
   const today = await reader.account();
   const states = replay(commits, today.data);
@@ -99,6 +64,7 @@ async function sync(id: number, reader: CommitReader): Promise<RoundRecord[]> {
     if (!all.has(key)) fresh.push(r);
     all.set(key, r);
   });
+  saveTable(id, commits.at(-1)!.id, commits.at(-1)!.tx, states.at(-1)!);
   const lines = [...all.values()].sort((a, b) => a.bellAt.localeCompare(b.bellAt)).map((r) => JSON.stringify(r)).join("\n") + "\n";
   if (!fs.existsSync(LOG) || fs.readFileSync(LOG, "utf8") !== lines) fs.writeFileSync(LOG, lines);
   return fresh;

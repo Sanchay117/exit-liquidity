@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAINNET, rpcClient } from "./rpc.mjs";
+import { MAINNET, rpcClient } from "../../web/src/chain/rpc.ts";
 
 export const DATA_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const CACHE_DIR = path.join(DATA_DIR, "cache");

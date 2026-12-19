@@ -25,7 +25,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PublicKey } from "@solana/web3.js";
 import * as X from "../src/chain/exit.ts";
-import { CommitReader, devnet, replay, type Commit } from "./commit-data.ts";
+import { CommitReader, replay, type Commit } from "../src/chain/commits.ts";
+import { DEVNET, rpcClient } from "../src/chain/rpc.ts";
 // @ts-ignore plain ESM helpers shared with the data pipeline
 import { fetchLaunch } from "../../data/scripts/fetch-launch.mjs";
 // @ts-ignore
@@ -36,6 +37,7 @@ import { eventsFromLogs, rpc as mainnet } from "../../data/scripts/lib.mjs";
 import { measure } from "../../data/scripts/outcomes.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const devnet = rpcClient(DEVNET);
 const PUMP = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
 const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 
@@ -141,7 +143,7 @@ async function checkReplay(r: Round, rec: Outcome | undefined) {
   launch.trades = trades;
   const { graduated, endS, t0 } = windowOf(launch);
   const inWindow = trades.filter((t) => t.ts - t0 <= endS);
-  const next = trades[inWindow.length] ?? (graduated ? null : await nextTrade(curve, r.mint, inWindow.at(-1)!.sig));
+  const next = trades.at(inWindow.length) ?? (graduated ? null : await nextTrade(curve, r.mint, inWindow.at(-1)!.sig));
   if (breaks) bad(`${breaks} trades don't follow from the one before: some are missing from our list`);
   else if (graduated) ok("no trade is missing: each one starts from the reserves the one before left, from the coin's creation until it left the curve");
   else if (next === "too many") note("each trade starts from the reserves the one before left, but this curve has too many later transactions to look up its next trade");

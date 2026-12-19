@@ -5,7 +5,9 @@ import * as X from "../chain/exit.ts";
 import { TableFeed, LIVE, REVEAL, type RoundView } from "./feed.ts";
 import { drawChart } from "./chart.ts";
 import { anon, base, browserWallet, login, sendTx, sleep, teeWith } from "./net.ts";
-import { TABLES, REPO_URL, explorerAddress, explorerTx, pumpCoin } from "./config.ts";
+import { CommitReader, applyCommit, recordFrom, type RoundRecord as ChainRecord } from "../chain/commits.ts";
+import { rpcClient } from "../chain/rpc.ts";
+import { DEVNET_RPCS, TABLES, REPO_URL, explorerAddress, explorerTx, pumpCoin } from "./config.ts";
 import { clock, pct, realTime, short, sol, speedAt, text, times, tokens, utc } from "./format.ts";
 
 const IDLE = 0, LOBBY = 1, DRAWING = 2;
@@ -541,16 +543,10 @@ function render() {
 const sit_ = () => sit();
 
 // ───────────── data files the site reads ─────────────
-interface Player { name: string; wallet: string; pnlBps: number; beat: number | null; rank: number | null }
-interface RoundRecord {
-  table: number; round: number; bellAt: string; by: "test" | "players" | "unknown"; ours: number;
-  players: Player[]; winner: string | null; prizeLamports: number;
-  symbol: string; name: string; mint: string; launchedAt: string | null;
-  devSoldS: number | null; inProfit: number; buyers: number; peak: number;
-  tapeSha256: string; tx: string | null; paid: boolean; drawnBy: "vrf" | "fallback" | "unknown";
-  /** [game ms, price multiple, flags: 1 dev, 2 buy] */
-  path: [number, number, number][] | null;
-}
+type RoundRecord = ChainRecord & {
+  /** [game ms, price multiple, flags: 1 dev, 2 buy]; only for rounds in rounds.json */
+  path?: [number, number, number][] | null;
+};
 interface Stats {
   measuredAt: string; launches: number; buyers: number; inProfit: number; devSoldS: (number | null)[];
   stamp: { tx: string; stampedAt: string; lines: number; sha256: string } | null;
@@ -576,16 +572,61 @@ function roundItem(r: RoundRecord) {
   const when = new Date(r.bellAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
   const who = r.by === "test" ? "our own test" : r.by === "players" ? `${r.players.length} ${r.players.length === 1 ? "player" : "players"}${r.ours ? `, ${r.ours} of them ours` : ""}` : "";
   const best = r.players.slice().sort((a, b) => b.pnlBps - a.pnlBps)[0];
-  const bestLine = best ? ` Best at the table: ${pct(best.pnlBps)}${best.beat !== null ? `, ahead of ${best.beat} of them` : ""}.` : "";
+  const bestLine = best ? ` Best at the table: ${pct(best.pnlBps)}, ahead of ${best.beat} of them.` : "";
   const prize = r.paid && r.winner ? ` ${esc(r.winner)} won ${sol(r.prizeLamports, 2)} devnet SOL.` : "";
   const name = r.name && r.name.toLowerCase() !== r.symbol.toLowerCase() ? ` <span class="r-name">${esc(r.name)}</span>` : "";
-  const tx = r.tx ? `<a href="${explorerTx(r.tx)}" target="_blank" rel="noopener">${r.paid ? "Results and prize on Solana" : "Results on Solana"}</a> · ` : "";
+  const tx = `<a href="${explorerTx(r.tx)}" target="_blank" rel="noopener">${r.paid ? "Results and prize on Solana" : "Results on Solana"}</a> · `;
   return `<li>${spark(r.path)}<div class="r-body">
     <p class="r-head"><strong>${esc(r.symbol)}</strong>${name}</p>
     <p class="r-meta">Table ${r.table}, round ${r.round}, ${when} UTC${who ? `, ${who}` : ""}${r.drawnBy === "fallback" ? ", drawn by slot hash (VRF timed out)" : ""}</p>
     <p>${r.devSoldS === null ? "The dev didn't sell in 15 minutes." : `The dev first sold ${r.devSoldS} s after launch.`} ${r.inProfit} of ${r.buyers} real buyers ended in profit.${bestLine}${prize}</p>
     <p class="r-links">${tx}<a href="${pumpCoin(r.mint)}" target="_blank" rel="noopener">The coin</a> · tape <code title="${r.tapeSha256}">${r.tapeSha256.slice(0, 12)}</code></p>
   </div></li>`;
+}
+
+const SHOWN = 8;
+let rounds: RoundRecord[] = [];
+let allRounds = false;
+function showRounds() {
+  const list = rounds.slice().sort((a, b) => b.bellAt.localeCompare(a.bellAt));
+  for (const r of list.slice().reverse()) if (r.path?.length) lastRecord.set(r.table, r);
+  const ol = f("rounds");
+  if (ol) ol.innerHTML = list.length ? list.slice(0, allRounds ? undefined : SHOWN).map(roundItem).join("") : `<li class="empty">No rounds yet.</li>`;
+  const more = f("more-rounds");
+  if (more) {
+    more.hidden = allRounds || list.length <= SHOWN;
+    more.textContent = `Show all ${list.length} rounds`;
+  }
+  schedule();
+}
+
+// Rounds finished since the site's data files were written: read from Solana,
+// starting at each table's account as it was after the last round in them.
+interface KnownTable { id: number; commits: number; lastTx: string | null; state: Buffer; reader: CommitReader }
+let known: KnownTable[] = [];
+let ourWallets = new Set<string>();
+let reading = false;
+async function readNewRounds() {
+  if (reading) return;
+  reading = true;
+  try {
+    for (const t of known) {
+      for (const c of await t.reader.read(t.lastTx)) {
+        if (c.id !== t.commits + 1) break; // one is missing: it may be readable next time
+        t.state = applyCommit(t.state, c);
+        t.commits = c.id;
+        t.lastTx = c.tx;
+        const r = recordFrom(t.id, c, X.decodeTable(t.state), ourWallets);
+        if (!r || rounds.some((q) => q.table === r.table && q.round === r.round)) continue;
+        rounds.push(r);
+        showRounds();
+      }
+    }
+  } catch {
+    /* public servers are busy: the next bell or visit tries again */
+  } finally {
+    reading = false;
+  }
 }
 
 async function loadData() {
@@ -624,14 +665,13 @@ async function loadData() {
     /* ignore */
   }
   try {
-    const rounds: RoundRecord[] = await fetch("/data/rounds.json").then((r) => r.json());
-    for (const r of rounds) {
-      const prev = lastRecord.get(r.table);
-      if (!prev || prev.round < r.round) lastRecord.set(r.table, r);
-    }
-    const ol = f("rounds");
-    if (ol) ol.innerHTML = rounds.length ? rounds.slice().reverse().map(roundItem).join("") : `<li class="empty">No rounds yet.</li>`;
-    schedule();
+    rounds = await fetch("/data/rounds.json").then((r) => r.json());
+    showRounds();
+    const saved = await fetch("/data/tables.json").then((r) => r.json()) as { ours: string[]; tables: { id: number; commits: number; lastTx: string | null; state: string }[] };
+    const devnet = rpcClient(DEVNET_RPCS);
+    ourWallets = new Set(saved.ours);
+    known = saved.tables.map((t) => ({ ...t, state: Buffer.from(t.state, "base64"), reader: new CommitReader(devnet, X.tablePda(t.id).toBase58()) }));
+    await readNewRounds();
   } catch {
     /* ignore */
   }
@@ -641,7 +681,13 @@ async function loadData() {
 export function start() {
   for (const id of TABLES) {
     const feed = new TableFeed(id, anon);
+    let rang = 0n;
     feed.onChange = (v) => {
+      if (v.table.status === REVEAL && rang !== v.table.round) {
+        // The commit reaches Solana a few seconds after the bell.
+        rang = v.table.round;
+        for (const s of [8, 20, 45]) setTimeout(() => void readNewRounds(), s * 1000);
+      }
       if (seated && v.id === seated.id) {
         matchMine(v);
         if (seated.round === 0n || (v.table.status === LOBBY && v.table.round > seated.round && mineAt(v.table) >= 0)) seated.round = v.table.round;
@@ -676,6 +722,10 @@ export function start() {
   el("again").addEventListener("click", () => {
     lastPlayed = null;
     void sit(focus);
+  });
+  f("more-rounds")?.addEventListener("click", () => {
+    allRounds = true;
+    showRounds();
   });
   document.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button");

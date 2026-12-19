@@ -1,3 +1,4 @@
+import { DEVNET } from "../chain/rpc.ts";
 // Which tables the site offers, and where it talks to.
 //   ?tables=9 in the address overrides the list (for testing).
 const fromUrl = new URLSearchParams(location.search).get("tables");
@@ -9,6 +10,8 @@ export const TABLES: number[] = (fromUrl ?? fromEnv ?? "1,9")
   .filter((n) => Number.isInteger(n) && n >= 0 && n < 256);
 
 export const BASE_RPC = (import.meta.env.VITE_BASE_RPC as string | undefined) ?? "https://api.devnet.solana.com";
+/** For reading past rounds: the same server first, then the other public ones. */
+export const DEVNET_RPCS = [...new Set([BASE_RPC, ...DEVNET])];
 export const REPO_URL = (import.meta.env.VITE_REPO_URL as string | undefined) ?? "";
 
 export const explorerTx = (sig: string) => `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
