@@ -141,18 +141,41 @@ export function measure(launch) {
   };
 }
 
+/** sha256 of one launch's outcome record. The record carries a random salt that
+ *  stays private until the launch is played, so the public list of hashes says
+ *  nothing about which launches are in the game. */
+export function outcomeHash(r) {
+  return crypto.createHash("sha256").update(JSON.stringify(r)).digest("hex");
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
+  const saltsPath = path.join(DATA_DIR, "private", "salts.json");
+  const salts = readJson(saltsPath, {});
   const rows = [];
   for (const f of fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith(".json"))) {
     const launch = readJson(path.join(CACHE_DIR, f), null);
     if (!launch?.trades?.length || !launch.create) continue;
+    // Mayhem Mode launches have an automated trader whose reserve changes do not
+    // match the logged amounts, so they cannot be replayed on the standard curve.
+    if (launch.create.mayhem) continue;
     const m = measure(launch);
-    if (m) rows.push(m);
+    if (!m) continue;
+    salts[m.curve] ??= crypto.randomBytes(16).toString("hex");
+    rows.push({ ...m, salt: salts[m.curve] });
   }
   rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  writeJson(path.join(DATA_DIR, "private", "outcomes.json"), { measuredAt: new Date().toISOString(), windowS: WINDOW_S, launches: rows });
-  const hashes = rows.map((r) => `${crypto.createHash("sha256").update(JSON.stringify(r)).digest("hex")}  ${r.createdAt}`);
-  fs.writeFileSync(path.join(DATA_DIR, "outcomes.sha256"), hashes.join("\n") + "\n");
+  writeJson(saltsPath, salts);
+  const measuredAt = new Date().toISOString();
+  writeJson(path.join(DATA_DIR, "private", "outcomes.json"), { measuredAt, windowS: WINDOW_S, launches: rows });
+  const hashes = rows.map(outcomeHash).sort();
+  const day = (s) => s.slice(0, 10);
+  const head = [
+    `# Exit Liquidity: the measured outcome of every recorded pump.fun launch, written down before any game ran.`,
+    `# ${rows.length} launches, created ${rows.length ? day(rows[0].createdAt) : "-"} to ${rows.length ? day(rows.at(-1).createdAt) : "-"} (UTC), measured ${measuredAt}.`,
+    `# Each line is sha256 of one launch's outcome record (JSON, with a private salt). After a launch is played,`,
+    `# its record is published and anyone can hash it and find the line here.`,
+  ];
+  fs.writeFileSync(path.join(DATA_DIR, "outcomes.sha256"), [...head, ...hashes].join("\n") + "\n");
   for (const r of rows) {
     const dev = r.dev ? `dev first sold at ${r.dev.firstSellAtS ?? "-"} s, ${r.dev.soldPct ?? "-"}% of bag, net ${r.dev.netSol.toFixed(2)} SOL` : "dev never traded";
     console.log(`${r.createdAt.slice(11, 19)} ${r.symbol.padEnd(10).slice(0, 10)} trades ${String(r.trades).padStart(4)} peak ${String(r.peakMultiple).padStart(6)}x at ${String(r.peakAtS).padStart(3)} s, end ${String(r.endMultiple).padStart(5)}x${r.graduated ? " GRADUATED" : ""} | ${r.inProfit} of ${r.realBuyers} buyers in profit | ${dev}`);

@@ -104,6 +104,12 @@ function onNotification(v, slot) {
         stats.otherQuote++;
         return;
       }
+      // Mayhem Mode coins are traded by an automated agent whose reserve moves do
+      // not match the logged amounts, so they cannot be replayed on the curve.
+      if (e.mayhem) {
+        stats.mayhem = (stats.mayhem ?? 0) + 1;
+        return;
+      }
       const { kind: _k, ...create } = e;
       launches.set(e.mint, {
         curve: e.bondingCurve,

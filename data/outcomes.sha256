@@ -1,0 +1,18 @@
+# Exit Liquidity: the measured outcome of every recorded pump.fun launch, written down before any game ran.
+# 14 launches, created 2026-12-18 to 2026-12-18 (UTC), measured 2026-12-19T07:04:32.084Z.
+# Each line is sha256 of one launch's outcome record (JSON, with a private salt). After a launch is played,
+# its record is published and anyone can hash it and find the line here.
+0525e236854346bb8d193f8b2ddc13f2b5ac8299160117e66fa67be76916e49e
+0c32a88bc48954dd38a1bb7dd8102e4f901bf9444c6d4088ae83eab03acd5a43
+0db5ccf070e777f310a86eb1798c3f40a87bca55d83f136b0cc39a344e82effd
+3c4f53bd6ef64c394098eb3b4f4d9c655fc5b4fd6aba421d5ef8d2b49bcec314
+3fb5179048d6619db1bac0a303bf26fb0237f251ac729e8dc969507d196310b9
+454514b365f84f62034bba946b44056dc1da10e973431ca0b0da71b6eb5077c1
+67e15fc2caee9b4ca3633feeefbab1ef8c82db7e0e1bf435a6ff7be6ecd65208
+6cb3834faeb1869604e036a0dde579343e10ec1b7c53cbf44028f028ad7c9af4
+8a5ea8fac46cdd1e7236f6a495af86102fc295f1db9cb83a3a5b4af682b027c4
+9c8993fdb304d279cd882636b822a5ab5283d891364b2b6e8f1dd3af495cdd34
+a1a749b813167ba9f70566c42c06bf232575a389d827e85a347b6559c7afcf37
+b057dafdfcf49c7d052bd913ce21fe3de99675ef7f69ce18fbf9c5e166475c1d
+e9deea456ac3fcddcf18f2b114a34ea4c51a0f81da57095c93912d2d18f8287a
+f4b9febc824f5d9c3a5b4e0704d0c553666c8e36ac4207d7776e3152fb96c917

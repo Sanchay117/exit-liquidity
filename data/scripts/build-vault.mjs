@@ -1,0 +1,112 @@
+// Build a table's sealed tape: every recorded launch that passes the filters,
+// in random order, with its measured outcome alongside.
+//
+//   node data/scripts/build-vault.mjs <label>
+//
+// Needs data/private/outcomes.json (run outcomes.mjs first). Writes, all private:
+//   data/private/vault-<label>.bin   the bytes the house writes into the vault
+//   data/private/vault-<label>.json  what each vault slot holds (never published;
+//                                     a slot's entry is published once it is played)
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { CACHE_DIR, DATA_DIR, readJson, writeJson } from "./lib.mjs";
+import { encodeTape, buildVault } from "./tape.mjs";
+import { outcomeHash } from "./outcomes.mjs";
+
+const label = process.argv[2];
+if (!label) throw new Error("usage: build-vault.mjs <label>");
+const MIN_TRADES = Number(process.env.MIN_TRADES || 80);
+const MIN_BUYERS = Number(process.env.MIN_BUYERS || 10);
+
+// Coins with these in their name or symbol are left out of the game.
+const BLOCK = [
+  "nigg", "nig ", "fag", "retard", "rape", "nazi", "hitler", "kike", "porn", "pedo", "nsfw", "sex",
+  "cock", "dick", "pussy", "cum", "jew", "isis", "kkk", "slut", "whore", "tits", "anal",
+];
+const blocked = (s) => {
+  const t = ` ${String(s ?? "").toLowerCase()} `;
+  return BLOCK.some((w) => t.includes(w));
+};
+
+const outcomes = readJson(path.join(DATA_DIR, "private", "outcomes.json"), null);
+if (!outcomes) throw new Error("run outcomes.mjs first");
+
+const picked = [];
+const skipped = { fewTrades: 0, fewBuyers: 0, blocked: 0, missing: 0 };
+for (const o of outcomes.launches) {
+  const launch = readJson(path.join(CACHE_DIR, o.curve + ".json"), null);
+  if (!launch) {
+    skipped.missing++;
+    continue;
+  }
+  if (o.trades < MIN_TRADES) {
+    skipped.fewTrades++;
+    continue;
+  }
+  if (o.realBuyers < MIN_BUYERS) {
+    skipped.fewBuyers++;
+    continue;
+  }
+  if (blocked(o.name) || blocked(o.symbol)) {
+    skipped.blocked++;
+    continue;
+  }
+  const tape = encodeTape(launch);
+  if (tape.count !== o.trades) throw new Error(`trade count mismatch for ${o.curve}: ${tape.count} vs ${o.trades}`);
+  picked.push({ o, launch, tape });
+}
+if (!picked.length) throw new Error("no launches passed the filters");
+
+// Catalog numbers follow creation time; vault order is random.
+picked.sort((a, b) => a.o.createdAt.localeCompare(b.o.createdAt));
+picked.forEach((p, i) => (p.catalog = i));
+for (let i = picked.length - 1; i > 0; i--) {
+  const j = crypto.randomInt(i + 1);
+  [picked[i], picked[j]] = [picked[j], picked[i]];
+}
+
+const items = picked.map(({ o, launch, tape, catalog }) => ({
+  tape,
+  x0: launch.create.vSol,
+  y0: launch.create.vTok,
+  mint: o.mint,
+  t0: launch.create.ts,
+  catalog,
+  buyers: o.realBuyers,
+  inProfit: o.inProfit,
+  devSoldS: o.dev?.firstSellAtS ?? null,
+  peakMultiple: o.peakMultiple,
+  returns: o.buyerReturnsBps,
+  symbol: o.symbol,
+  name: o.name,
+}));
+const vault = buildVault(items);
+fs.writeFileSync(path.join(DATA_DIR, "private", `vault-${label}.bin`), vault);
+writeJson(path.join(DATA_DIR, "private", `vault-${label}.json`), {
+  label,
+  builtAt: new Date().toISOString(),
+  bytes: vault.length,
+  sha256: crypto.createHash("sha256").update(vault).digest("hex"),
+  filters: { minTrades: MIN_TRADES, minBuyers: MIN_BUYERS, blockedWords: BLOCK.length },
+  slots: picked.map(({ o, tape, catalog }, slot) => ({
+    slot,
+    catalog,
+    curve: o.curve,
+    mint: o.mint,
+    symbol: o.symbol,
+    name: o.name,
+    createdAt: o.createdAt,
+    trades: tape.count,
+    tapeSha256: tape.sha256,
+    outcomeSha256: outcomeHash(o),
+    sigs: tape.sigs,
+  })),
+});
+
+const trades = picked.reduce((s, p) => s + p.tape.count, 0);
+const grads = picked.filter((p) => p.tape.graduated).length;
+const devSold = picked.filter((p) => p.o.dev?.firstSellAtS != null).length;
+const rentSol = ((vault.length + 60) * 32) / 1e9;
+console.log(`vault ${label}: ${picked.length} launches, ${trades} trades, ${grads} graduated, dev sold in ${devSold}`);
+console.log(`bytes ${vault.length}, ephemeral rent ${rentSol.toFixed(4)} SOL, skipped`, skipped);
