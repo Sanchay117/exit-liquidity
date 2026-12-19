@@ -914,6 +914,7 @@ dependencies = [
  "bytemuck",
  "ephemeral-rollups-sdk",
  "hydra-api",
+ "solana-sha256-hasher 3.1.0",
 ]
 
 [[package]]

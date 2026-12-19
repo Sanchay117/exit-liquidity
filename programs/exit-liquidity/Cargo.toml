@@ -24,6 +24,7 @@ anchor-lang = { version = "=1.0.2" }
 ephemeral-rollups-sdk = { version = "=0.18.1", features = ["anchor", "access-control", "vrf", "crank"] }
 hydra-api = "0.2"
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+solana-sha256-hasher = "=3.1.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "allow" }
