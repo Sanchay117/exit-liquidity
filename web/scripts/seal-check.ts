@@ -2,15 +2,19 @@
 // tape out of MagicBlock's Private Ephemeral Rollup: with no login, and logged in
 // as a wallet made on the spot. Needs no keys.
 //
-//   node scripts/seal-check.ts <table id> [signature ...]
+//   node scripts/seal-check.ts <table id> [signature ...] [--house]
 //
 // Extra signatures are fetched too (we pass the ones that uploaded the tape).
+// --house also logs in as the wallet that set the table up and uploaded the tape
+// (ours only: it needs that wallet's key).
 import { Keypair, Transaction, type Connection, type PublicKey } from "@solana/web3.js";
 import * as X from "../src/chain/exit.ts";
-import { sleep, teeAnon, teeAs } from "./net.ts";
+import { loadKey, sleep, teeAnon, teeAs } from "./net.ts";
 
-const id = Number(process.argv[2] ?? 9);
-const extra = process.argv.slice(3);
+const house = process.argv.includes("--house");
+const args = process.argv.slice(2).filter((a) => a !== "--house");
+const id = Number(args[0] ?? 9);
+const extra = args.slice(1);
 const table = X.tablePda(id);
 const vault = X.vaultPda(table);
 const WRITE = Buffer.from([...X.writeVaultIx(table, table, 0, new Uint8Array()).data.subarray(0, 8)]);
@@ -27,6 +31,7 @@ const rpc = async (c: Connection, method: string, params: unknown[]) => {
 
 const me = Keypair.generate();
 const who: [string, Connection][] = [["no login", teeAnon()], ["fresh wallet", await teeAs(me)]];
+if (house) who.push(["house wallet", await teeAs(loadKey())]);
 console.log("table", id, table.toBase58());
 console.log("sealed tape", vault.toBase58());
 
