@@ -3,7 +3,7 @@
 const fromUrl = new URLSearchParams(location.search).get("tables");
 const fromEnv = import.meta.env.VITE_TABLES as string | undefined;
 
-export const TABLES: number[] = (fromUrl ?? fromEnv ?? "9")
+export const TABLES: number[] = (fromUrl ?? fromEnv ?? "1,9")
   .split(",")
   .map((s) => Number(s.trim()))
   .filter((n) => Number.isInteger(n) && n >= 0 && n < 256);

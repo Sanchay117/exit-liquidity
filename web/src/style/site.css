@@ -117,6 +117,7 @@ figure.board > svg.chart {
   overflow: visible;
 }
 .game figure.board > svg.chart { block-size: clamp(240px, 46svh, 540px); }
+@media (max-width: 760px) { .game figure.board > svg.chart { block-size: clamp(190px, 30svh, 320px); } }
 .board-foot {
   margin: .45rem 0 0;
   color: var(--ink-2);
@@ -465,7 +466,10 @@ button.link:disabled { color: var(--ink-3); text-decoration: none; cursor: defau
 .clockbar-note { margin: .7rem 0 0; color: var(--ink-2); font-size: .95rem; }
 @media (max-width: 640px) {
   .clockbar-track { flex-direction: column; }
-  .clockbar .seg { grid-template-columns: 6rem 1fr; align-items: baseline; }
+  /* Label and text side by side; the text drops below when large type leaves no room. */
+  .clockbar .seg { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .8rem; }
+  .clockbar .seg strong { flex: 0 0 6rem; max-inline-size: 100%; }
+  .clockbar .seg span { flex: 1 1 8rem; min-inline-size: 0; }
 }
 
 .checks {
@@ -489,6 +493,11 @@ button.link:disabled { color: var(--ink-3); text-decoration: none; cursor: defau
 }
 .checks th { padding-inline-end: 1rem; font-weight: 440; }
 .checks td { font-weight: 680; text-align: end; white-space: nowrap; }
+/* rem here follows the reader's default text size, so this only stacks for large type on narrow screens. */
+@media (max-width: 19rem) {
+  .checks tr { display: grid; gap: .1rem; padding-block: .6rem; border-block-end: 1px solid var(--ink-4); }
+  .checks :is(th, td) { padding: 0; border: 0; text-align: start; white-space: normal; }
+}
 
 .buyers-grid {
   display: grid;
@@ -500,8 +509,8 @@ button.link:disabled { color: var(--ink-3); text-decoration: none; cursor: defau
 .figure { margin: 0; }
 .figure strong {
   display: block;
-  font-size: clamp(2.8rem, 11vw, 6.2rem);
-  white-space: nowrap;
+  font-size: clamp(2.4rem, 11vw, 6.2rem);
+  text-wrap: balance; /* wraps after "of" rather than overflowing at large text sizes */
   font-weight: 660;
   line-height: .95;
   letter-spacing: -.03em;
@@ -541,6 +550,10 @@ button.link:disabled { color: var(--ink-3); text-decoration: none; cursor: defau
 .db-n { font-weight: 640; text-align: end; }
 .devbars-list li.lead .db-bar { background: var(--dev); }
 .devbars-list li.lead :is(.db-label, .db-n) { color: var(--dev); font-weight: 680; }
+@media (max-width: 19rem) {
+  .devbars-list li { grid-template-columns: minmax(0, 1fr) 1.8rem; row-gap: .2rem; }
+  .db-label { grid-column: 1 / -1; }
+}
 .devbars-note { margin: .8rem 0 0; color: var(--dev); font-weight: 640; }
 .devbars-note:empty { display: none; }
 

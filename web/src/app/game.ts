@@ -9,6 +9,7 @@ import { TABLES, REPO_URL, explorerAddress, explorerTx, pumpCoin } from "./confi
 import { clock, pct, realTime, short, sol, speedAt, text, times, tokens, utc } from "./format.ts";
 
 const IDLE = 0, LOBBY = 1, DRAWING = 2;
+const seconds = (n: number) => `${n} ${n === 1 ? "second" : "seconds"}`;
 const U64_MAX = 18446744073709551615n;
 
 const f = (name: string) => document.querySelector<HTMLElement>(`[data-f="${name}"]`);
@@ -61,7 +62,10 @@ const mineAt = (t: X.Table) => t.seats.findIndex((s) => s.occupied && s.player.e
 function renderBoard(v: RoundView | undefined) {
   const svg = el<SVGSVGElement>("chart");
   if (!v) {
-    drawChart(svg, { points: [], marks: [], endMs: 0, nowMs: 0, live: false, empty: "" });
+    // Still connecting: show the last played launch while the table loads.
+    const past = pastBoard(null);
+    text(f("foot"), past?.foot ?? "");
+    drawChart(svg, { points: past?.points ?? [], marks: past?.marks ?? [], endMs: 0, nowMs: 0, live: false, empty: "" });
     return;
   }
   const t = v.table;
@@ -74,12 +78,10 @@ function renderBoard(v: RoundView | undefined) {
     case IDLE: {
       status = inGame && t.revealSymbol ? `It was ${t.revealSymbol}` : `${name} is open. A round starts when someone sits down.`;
       empty = "Waiting for players";
-      const rec = lastRecord.get(v.id);
-      if (v.points.length === 0 && rec?.path?.length) {
-        // Nobody watched the last round from this page: show how that launch really went.
-        points = rec.path.map(([t, m]) => ({ t, m }));
-        marks = rec.path.flatMap(([t, m, fl], i) => (fl & 1 ? [{ t, m, seq: BigInt(i), flags: X.F_DEV | (fl & 2 ? X.F_BUY : 0), who: 0, sol: 0n, tokens: 0n }] : []));
-        foot = `Shown: how ${rec.symbol}, the last launch played here, really went. ${rec.devSoldS === null ? "Its dev didn't sell in 15 minutes." : `Its dev first sold ${rec.devSoldS} seconds after launch.`} ${rec.inProfit} of its ${rec.buyers} real buyers ended in profit.`;
+      // Nobody watched the last round from this page: show how that launch really went.
+      const past = v.points.length === 0 ? pastBoard(v.id) : null;
+      if (past) {
+        ({ points, marks, foot } = past);
       } else if (t.revealSymbol && !inGame) {
         foot = `Last round here was ${t.revealSymbol}. ${devLine(t)} ${t.revealInProfit} of its ${t.revealBuyers} real buyers ended in profit.`;
       }
@@ -115,8 +117,19 @@ function renderBoard(v: RoundView | undefined) {
   drawChart(svg, { points, marks, endMs: t.endMs, nowMs: now, live: t.status === LIVE, mine, empty });
 }
 
+/** The real path of a table's last played launch (or the latest on any table), for a board with nothing live to show. */
+function pastBoard(id: number | null) {
+  const rec = (id === null ? undefined : lastRecord.get(id)) ?? [...lastRecord.values()].sort((a, b) => b.bellAt.localeCompare(a.bellAt))[0];
+  if (!rec?.path?.length) return null;
+  const points = rec.path.map(([t, m]) => ({ t, m }));
+  const marks = rec.path.flatMap(([t, m, fl], i) => (fl & 1 ? [{ t, m, seq: BigInt(i), flags: X.F_DEV | (fl & 2 ? X.F_BUY : 0), who: 0, sol: 0n, tokens: 0n }] : []));
+  const where = rec.table === id ? "here" : `on table ${rec.table}`;
+  const foot = `Shown: how ${rec.symbol}, the last launch played ${where}, really went. ${rec.devSoldS === null ? "Its dev didn't sell in 15 minutes." : `Its dev first sold ${seconds(rec.devSoldS)} after launch.`} ${rec.inProfit} of its ${rec.buyers} real buyers ended in profit.`;
+  return { points, marks, foot };
+}
+
 const devLine = (t: X.Table) =>
-  t.revealDevSoldS === X.NEVER ? "Its dev didn't sell in the first 15 minutes." : `Its dev first sold ${t.revealDevSoldS} seconds after launch.`;
+  t.revealDevSoldS === X.NEVER ? "Its dev didn't sell in the first 15 minutes." : `Its dev first sold ${seconds(t.revealDevSoldS)} after launch.`;
 
 // ───────────── the game view ─────────────
 function renderGame(v: RoundView) {
@@ -224,7 +237,8 @@ function renderReveal(id: number, t: X.Table, seat: number, status: number) {
   text(f("r-kicker"), "It was");
   text(f("r-symbol"), t.revealSymbol || "a launch");
   text(f("r-name"), t.revealName && t.revealName.toLowerCase() !== t.revealSymbol.toLowerCase() ? t.revealName : "");
-  text(f("r-when"), t.revealT0 ? `Launched on pump.fun ${utc(t.revealT0)}` : "");
+  const drawn = t.revealFlags & X.R_FALLBACK ? " VRF didn't answer in time, so the rollup's latest slot hash picked it." : "";
+  text(f("r-when"), t.revealT0 ? `Launched on pump.fun ${utc(t.revealT0)}.${drawn}` : drawn.trim());
   text(f("r-dev"), devLine(t));
   text(f("r-peak"), `It peaked at ${(t.revealPeakX100 / 100).toFixed(2)}x its starting price.`);
   text(f("r-buyers"), `${t.revealInProfit} of its ${t.revealBuyers} real buyers ended in profit.`);
@@ -529,15 +543,18 @@ const sit_ = () => sit();
 // ───────────── data files the site reads ─────────────
 interface Player { name: string; wallet: string; pnlBps: number; beat: number | null; rank: number | null }
 interface RoundRecord {
-  table: number; round: number; bellAt: string; by: "test" | "players" | "unknown";
+  table: number; round: number; bellAt: string; by: "test" | "players" | "unknown"; ours: number;
   players: Player[]; winner: string | null; prizeLamports: number;
   symbol: string; name: string; mint: string; launchedAt: string | null;
   devSoldS: number | null; inProfit: number; buyers: number; peak: number;
-  tapeSha256: string; tx: string | null; paid: boolean;
+  tapeSha256: string; tx: string | null; paid: boolean; drawnBy: "vrf" | "fallback" | "unknown";
   /** [game ms, price multiple, flags: 1 dev, 2 buy] */
   path: [number, number, number][] | null;
 }
-interface Stats { measuredAt: string; launches: number; buyers: number; inProfit: number; devSoldS: (number | null)[] }
+interface Stats {
+  measuredAt: string; launches: number; buyers: number; inProfit: number; devSoldS: (number | null)[];
+  stamp: { tx: string; stampedAt: string; lines: number; sha256: string } | null;
+}
 
 const day = (s: string) => new Date(s).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
@@ -557,7 +574,7 @@ function spark(path: RoundRecord["path"]) {
 
 function roundItem(r: RoundRecord) {
   const when = new Date(r.bellAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
-  const who = r.by === "test" ? "our own test" : r.by === "players" ? `${r.players.length} ${r.players.length === 1 ? "player" : "players"}` : "";
+  const who = r.by === "test" ? "our own test" : r.by === "players" ? `${r.players.length} ${r.players.length === 1 ? "player" : "players"}${r.ours ? `, ${r.ours} of them ours` : ""}` : "";
   const best = r.players.slice().sort((a, b) => b.pnlBps - a.pnlBps)[0];
   const bestLine = best ? ` Best at the table: ${pct(best.pnlBps)}${best.beat !== null ? `, ahead of ${best.beat} of them` : ""}.` : "";
   const prize = r.paid && r.winner ? ` ${esc(r.winner)} won ${sol(r.prizeLamports, 2)} devnet SOL.` : "";
@@ -565,7 +582,7 @@ function roundItem(r: RoundRecord) {
   const tx = r.tx ? `<a href="${explorerTx(r.tx)}" target="_blank" rel="noopener">${r.paid ? "Results and prize on Solana" : "Results on Solana"}</a> · ` : "";
   return `<li>${spark(r.path)}<div class="r-body">
     <p class="r-head"><strong>${esc(r.symbol)}</strong>${name}</p>
-    <p class="r-meta">Table ${r.table}, round ${r.round}, ${when} UTC${who ? `, ${who}` : ""}</p>
+    <p class="r-meta">Table ${r.table}, round ${r.round}, ${when} UTC${who ? `, ${who}` : ""}${r.drawnBy === "fallback" ? ", drawn by slot hash (VRF timed out)" : ""}</p>
     <p>${r.devSoldS === null ? "The dev didn't sell in 15 minutes." : `The dev first sold ${r.devSoldS} s after launch.`} ${r.inProfit} of ${r.buyers} real buyers ended in profit.${bestLine}${prize}</p>
     <p class="r-links">${tx}<a href="${pumpCoin(r.mint)}" target="_blank" rel="noopener">The coin</a> · tape <code title="${r.tapeSha256}">${r.tapeSha256.slice(0, 12)}</code></p>
   </div></li>`;
@@ -576,7 +593,7 @@ async function loadData() {
     const stats: Stats = await fetch("/data/stats.json").then((r) => r.json());
     const oneIn = Math.round(stats.buyers / stats.inProfit);
     text(f("buyers-h"), `About 1 in ${oneIn} real buyers ended in profit`);
-    text(f("buyers-figure"), `${stats.inProfit} of ${stats.buyers}`);
+    text(f("buyers-figure"), `${stats.inProfit.toLocaleString("en-US")} of ${stats.buyers.toLocaleString("en-US")}`);
     const sold = stats.devSoldS.filter((x): x is number => x !== null);
     const buckets = [
       { label: "under 5 s", n: sold.filter((s) => s < 5).length },
@@ -591,6 +608,11 @@ async function loadData() {
     text(f("dev-caption"), `When each dev first sold, out of ${stats.launches} launches`);
     text(f("dev-note"), `${buckets[0].n} of ${stats.launches} devs started selling within 5 seconds of launch.`);
     text(f("buyers-source"), `Measured by us on ${day(stats.measuredAt)} across ${stats.launches} recorded launches. Each launch's window is its first 15 minutes. A real buyer is up if what they got back, plus what they still held valued at a sell at the end, beat what they paid, fees included. Wallets that sold more than they bought are left out.`);
+    const stamp = f("stamp");
+    if (stamp && stats.stamp) {
+      const at = new Date(stats.stamp.stampedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+      stamp.innerHTML = ` · <a href="${explorerTx(stats.stamp.tx)}" target="_blank" rel="noopener">timestamped on devnet ${at} UTC</a>`;
+    }
   } catch {
     /* keep the text in the page */
   }
@@ -649,7 +671,7 @@ export function start() {
 
   el("sit").addEventListener("click", () => {
     if (seated) setMode("game");
-    else void sit();
+    else void sit(focus); // the table on screen first
   });
   el("again").addEventListener("click", () => {
     lastPlayed = null;
