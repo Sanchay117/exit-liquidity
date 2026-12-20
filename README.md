@@ -74,7 +74,8 @@ Every round so far is in [`data/rounds.jsonl`](data/rounds.jsonl), rebuilt from 
 At the end it replays all of a table's commits in order and checks that the result is the table's account on devnet, byte for byte.
 
 ```bash
-cd web && npm ci && node scripts/verify.ts
+git clone https://github.com/Sanchay117/exit-liquidity
+cd exit-liquidity/web && npm ci && node scripts/verify.ts
 ```
 
 That checks every round on devnet and rebuilds the latest tape from mainnet. It took 2 minutes for 6 rounds (measured by us on 19 Dec 2026); public servers limit how fast anyone can read. `node scripts/verify.ts 9:3` checks one round in full, and `--all` rebuilds every tape.

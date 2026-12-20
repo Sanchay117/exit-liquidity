@@ -12,7 +12,7 @@ export const TABLES: number[] = (fromUrl ?? fromEnv ?? "1,9")
 export const BASE_RPC = (import.meta.env.VITE_BASE_RPC as string | undefined) ?? "https://api.devnet.solana.com";
 /** For reading past rounds: the same server first, then the other public ones. */
 export const DEVNET_RPCS = [...new Set([BASE_RPC, ...DEVNET])];
-export const REPO_URL = (import.meta.env.VITE_REPO_URL as string | undefined) ?? "";
+export const REPO_URL = (import.meta.env.VITE_REPO_URL as string | undefined) ?? "https://github.com/Sanchay117/exit-liquidity";
 
 export const explorerTx = (sig: string) => `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
 export const explorerAddress = (a: string) => `https://explorer.solana.com/address/${a}?cluster=devnet`;
