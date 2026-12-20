@@ -4,8 +4,8 @@
  *  plays at 1x for 30 s, 5x until 2 min, then 20x until 15 min (87 s in all). */
 export const BANDS = [
   { from: 0, to: 30_000, speed: 1, label: "real time" },
-  { from: 30_000, to: 48_000, speed: 5, label: "5x" },
-  { from: 48_000, to: 87_000, speed: 20, label: "20x" },
+  { from: 30_000, to: 48_000, speed: 5, label: "5x speed" },
+  { from: 48_000, to: 87_000, speed: 20, label: "20x speed" },
 ];
 export const ROUND_MS = 87_000;
 

@@ -26,6 +26,19 @@ export const NO_SEAT = 255;
 export const NEVER = 0xffff;
 export const WHO_PLAYER = 0xffff;
 
+/** The program's errors in the order of `ExitError` in lib.rs; Anchor numbers them from 6000.
+ *  The rollup sends back no logs for a failed transaction, only this number. */
+export const ERRORS = [
+  "Bad config", "No such seat", "Seat taken", "Already seated at this table", "A round is running; join the next one",
+  "Table not ready", "Vault already sealed", "Bad vault data", "Market closed", "Not seated in this round",
+  "Bad amount", "Crank account does not match", "Table needs more lamports", "Seat accounts missing",
+  "Not this program's table", "That wallet did not win this round", "This round was already paid",
+  "Not sent by a Magic Action", "Wrong fee vault", "Every launch in this vault has been played",
+] as const;
+
+/** The program's message for a custom error number, if it is one of ours. */
+export const errorText = (code: number): string | null => ERRORS[code - 6000] ?? null;
+
 const enc = new TextEncoder();
 const pda = (seeds: Uint8Array[], program = PROGRAM_ID) => PublicKey.findProgramAddressSync(seeds, program)[0];
 export const tablePda = (id: number) => pda([enc.encode("table"), Uint8Array.of(id)]);

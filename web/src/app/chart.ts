@@ -45,7 +45,7 @@ export function drawChart(svg: SVGSVGElement, c: ChartInput) {
     if (b.from >= end) return;
     const x0 = x(b.from), x1 = x(Math.min(b.to, end));
     out.push(`<rect class="band band-${i}" x="${x0.toFixed(1)}" y="${padT - 6}" width="${(x1 - x0).toFixed(1)}" height="${(bottom - padT + 6).toFixed(1)}"/>`);
-    if (x1 - x0 > 34) out.push(`<text class="band-label" x="${(x0 + 6).toFixed(1)}" y="${H - 10}">${b.label}</text>`);
+    if (x1 - x0 > b.label.length * 6.6 + 12) out.push(`<text class="band-label" x="${(x0 + 6).toFixed(1)}" y="${H - 10}">${b.label}</text>`);
   });
 
   // The starting price.

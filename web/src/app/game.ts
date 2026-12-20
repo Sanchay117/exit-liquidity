@@ -1,10 +1,10 @@
 // The game in the browser: watch a table, take a seat, trade, hear the bell,
 // see the coin unmasked and the prize paid on Solana.
-import type { Connection } from "@solana/web3.js";
+import type { Connection, TransactionInstruction } from "@solana/web3.js";
 import * as X from "../chain/exit.ts";
-import { TableFeed, LIVE, REVEAL, type RoundView } from "./feed.ts";
+import { TableFeed, LIVE, REVEAL, type Mark, type RoundView } from "./feed.ts";
 import { drawChart } from "./chart.ts";
-import { anon, base, browserWallet, login, sendTx, sleep, teeWith } from "./net.ts";
+import { anon, base, browserWallet, keepWarm, login, sendFast, sendTx, sleep, teeWith } from "./net.ts";
 import { CommitReader, applyCommit, recordFrom, type RoundRecord as ChainRecord } from "../chain/commits.ts";
 import { rpcClient } from "../chain/rpc.ts";
 import { DEVNET_RPCS, TABLES, REPO_URL, explorerAddress, explorerTx, pumpCoin } from "./config.ts";
@@ -28,11 +28,19 @@ let seated: { id: number; seat: number; round: bigint } | null = null;
 let mySeat: X.Seat | null = null;
 let joining = false;
 let queued = false;
-let trading = false;
+let sending = false;
+/** A trade asked for while another was being sent (a quick key press); it goes next. */
+let queuedTrade: (() => void) | null = null;
 let tradeNote = "";
 const mine = new Set<bigint>();
 const checked = new Set<bigint>();
-const expect: { buy: boolean; amount: bigint }[] = [];
+/** A trade sent and not yet seen on the table. Player fills carry no seat number, so a fill
+ *  is ours when its amount is the one we sent. */
+interface Pending { round: bigint; buy: boolean; fits: (m: Mark) => boolean; what: string }
+const expect: Pending[] = [];
+/** This browser's fills, kept on screen after the tape moves past them. */
+interface MyFill { round: bigint; t: number; buy: boolean; tokens: bigint | null; m: number | null; what: string }
+const myFills: MyFill[] = [];
 const payouts = new Map<string, string>();
 const lookingUp = new Set<string>();
 let mode: "intro" | "game" = "intro";
@@ -173,7 +181,7 @@ function renderGame(v: RoundView) {
   text(f("worth"), `${sol(worth)} SOL`);
   text(f("result"), pct(bps));
   f("result")?.parentElement?.setAttribute("data-sign", bps > 0 ? "up" : bps < 0 ? "down" : "flat");
-  const canTrade = t.status === LIVE && inRound && !trading && now < t.endMs;
+  const canTrade = t.status === LIVE && inRound && !sending && now < t.endMs;
   document.querySelectorAll<HTMLButtonElement>("[data-buy]").forEach((b) => {
     b.disabled = !canTrade || BigInt(b.dataset.buy!) > cash;
   });
@@ -181,6 +189,7 @@ function renderGame(v: RoundView) {
     b.disabled = !canTrade || held === 0n;
   });
   text(f("trade-status"), tradeNote || (t.status === LIVE && !inRound ? "You're watching this round. You'll get a seat in the next one." : ""));
+  renderMine(inRound ? t.round : null);
 
   renderTape(v);
   renderSeats(t, s?.seat ?? -1, inRound);
@@ -210,6 +219,23 @@ function renderTape(v: RoundView) {
     ol.innerHTML = html || `<li class="empty">Trades appear here when the round starts.</li>`;
     ol.dataset.last = String(v.marks.at(-1)?.seq ?? "");
     ol.dataset.mine = String(mine.size);
+  }
+}
+
+/** Your own trades this round, newest first, with the price each one filled at. */
+function renderMine(round: bigint | null) {
+  const ol = f("mine");
+  if (!ol?.parentElement) return;
+  const rows = round === null ? [] : myFills.filter((x) => x.round === round);
+  ol.parentElement.hidden = rows.length === 0;
+  const html = rows
+    .slice()
+    .reverse()
+    .map((x) => `<li class="${x.buy ? "buy" : "sell"}"><span class="tt">${clock(realTime(x.t))}</span><span class="ta">${x.what}</span><span class="tm">${x.m === null ? "" : times(x.m)}</span></li>`)
+    .join("");
+  if (ol.dataset.html !== html) {
+    ol.innerHTML = html;
+    ol.dataset.html = html;
   }
 }
 
@@ -372,7 +398,10 @@ async function sit(prefer?: number) {
   el<HTMLButtonElement>("sit").disabled = true;
   sitNote("Finding you a seat…");
   try {
-    if (!tee) tee = teeWith(await login(wallet));
+    if (!tee) {
+      tee = teeWith(await login(wallet));
+      keepWarm(tee);
+    }
     for (const id of openTables(prefer)) {
       const t = feeds.get(id)!.view!.table;
       for (let i = 0; i < X.SEATS; i++) {
@@ -413,6 +442,8 @@ function seatAt(id: number, seat: number) {
   mySeat = null;
   tradeNote = "";
   expect.length = 0;
+  myFills.length = 0;
+  queuedTrade = null;
   focus = id;
   pinned = true;
   sitNote("No wallet needed. A round takes 87 seconds.");
@@ -420,66 +451,141 @@ function seatAt(id: number, seat: number) {
   void refreshSeat();
 }
 
+let seatAsked = 0, seatShown = 0;
 async function refreshSeat() {
-  if (!seated || !tee) return;
+  const s = seated;
+  if (!s || !tee) return;
+  const n = ++seatAsked;
   try {
-    const a = await tee.getAccountInfo(X.seatPda(X.tablePda(seated.id), seated.seat), "processed");
-    if (a) mySeat = X.decodeSeat(a.data);
+    const a = await tee.getAccountInfo(X.seatPda(X.tablePda(s.id), s.seat), "processed");
+    // Answers can arrive out of order; keep the newest.
+    if (a && seated === s && n > seatShown) {
+      seatShown = n;
+      mySeat = X.decodeSeat(a.data);
+    }
   } catch {
     /* try again on the next tick */
   }
   schedule();
 }
 
-async function trade(kind: "buy" | "sell", arg: bigint | "half" | "all") {
-  if (!seated || !tee || trading) return;
-  const v = feeds.get(seated.id)?.view;
-  if (!v || v.table.status !== LIVE) return;
-  trading = true;
-  tradeNote = "Sending…";
-  schedule();
-  const table = X.tablePda(seated.id);
-  try {
-    if (kind === "buy") {
-      const lamports = arg as bigint;
-      const fee = (lamports * BigInt(v.table.feeBps)) / 10000n;
-      expect.push({ buy: true, amount: lamports - fee });
-      await sendTx(tee, [X.buyIx(wallet.publicKey, table, seated.seat, lamports)], wallet);
-      tradeNote = `Bought with ${sol(lamports, 2)} SOL.`;
-    } else {
-      await refreshSeat();
-      const have = mySeat?.tokens ?? 0n;
-      const amount = arg === "all" ? have : have / 2n;
-      if (amount <= 0n) {
-        tradeNote = "Nothing to sell yet.";
-        return;
-      }
-      expect.push({ buy: false, amount });
-      await sendTx(tee, [X.sellIx(wallet.publicKey, table, seated.seat, arg === "all" ? U64_MAX : amount)], wallet);
-      tradeNote = arg === "all" ? "Sold everything." : "Sold half.";
-    }
-    void refreshSeat();
-    void feeds.get(seated.id)?.poll();
-  } catch (e) {
-    expect.pop();
-    tradeNote = `That trade didn't go through: ${String((e as Error).message).slice(0, 100)}.`;
-  } finally {
-    trading = false;
-    schedule();
+const feeOf = (t: X.Table, lamports: bigint) => (lamports * BigInt(t.feeBps)) / 10000n;
+
+/** Tokens held, counted from this round's own fills; null if one of them was missed. */
+function heldByFills(round: bigint): bigint | null {
+  let n = 0n;
+  for (const x of myFills) {
+    if (x.round !== round) continue;
+    if (x.tokens === null) return null;
+    n += x.buy ? x.tokens : -x.tokens;
   }
+  return n;
 }
 
-/** Mark the player fills that are this browser's own trades. */
+function failed(kind: "buy" | "sell", e: unknown) {
+  const m = String((e as Error)?.message ?? e);
+  const why = /Bad amount/.test(m) ? (kind === "buy" ? "not enough play money left" : "nothing left to sell")
+    : /Market closed/.test(m) ? "the bell has rung"
+    : /Not seated/.test(m) ? "you aren't seated in this round"
+    : /fetch|network|reach/i.test(m) ? "couldn't reach the rollup"
+    : m.slice(0, 100);
+  return `That ${kind} didn't go through: ${why.charAt(0).toLowerCase()}${why.slice(1)}.`;
+}
+
+const drop = (p: Pending) => {
+  const i = expect.indexOf(p);
+  if (i >= 0) expect.splice(i, 1);
+  return i >= 0;
+};
+
+/** Send a trade and free the buttons as soon as the rollup has it (one round trip). The fill,
+ *  with its price, shows when the table reads back; a refusal shows when the rollup says so. */
+async function trade(kind: "buy" | "sell", arg: bigint | "half" | "all") {
+  if (!seated || !tee) return;
+  if (sending) {
+    queuedTrade = () => void trade(kind, arg);
+    return;
+  }
+  const v = feeds.get(seated.id)?.view;
+  if (!v || v.table.status !== LIVE) return;
+  const { id, seat } = seated;
+  const round = v.table.round;
+  const table = X.tablePda(id);
+  let p: Pending, ix: TransactionInstruction, doing: string;
+  if (kind === "buy") {
+    const lamports = arg as bigint;
+    const net = lamports - feeOf(v.table, lamports);
+    p = { round, buy: true, fits: (m) => m.sol === net, what: `Bought with ${sol(lamports, 2)} SOL` };
+    ix = X.buyIx(wallet.publicKey, table, seat, lamports);
+    doing = `Buying with ${sol(lamports, 2)} SOL…`;
+  } else {
+    // The seat is read about every 300 ms in a round, so no read is needed first.
+    const have = mySeat && mySeat.round === round ? mySeat.tokens : heldByFills(round) ?? 0n;
+    const amount = arg === "all" ? have : have / 2n;
+    if (amount <= 0n) {
+      tradeNote = "Nothing to sell yet.";
+      schedule();
+      return;
+    }
+    // "Sell all" sells whatever the seat holds when it lands, which a buy still on its way can change.
+    const fits = arg === "all" ? (m: Mark) => m.tokens === have || m.tokens === heldByFills(round) : (m: Mark) => m.tokens === amount;
+    p = { round, buy: false, fits, what: arg === "all" ? "Sold everything" : "Sold half" };
+    ix = X.sellIx(wallet.publicKey, table, seat, arg === "all" ? U64_MAX : amount);
+    doing = arg === "all" ? "Selling everything…" : "Selling half…";
+  }
+  expect.push(p);
+  sending = true;
+  tradeNote = doing;
+  schedule();
+  let sent: Awaited<ReturnType<typeof sendFast>>;
+  try {
+    sent = await sendFast(tee, [ix], wallet);
+  } catch (e) {
+    drop(p);
+    tradeNote = failed(kind, e);
+    return;
+  } finally {
+    sending = false;
+    schedule();
+    const go = queuedTrade;
+    queuedTrade = null;
+    go?.();
+  }
+  void feeds.get(id)?.poll(); // the fill is usually on the table already
+  sent.settled.then(
+    () => {
+      void refreshSeat();
+      // The table keeps its last 48 fills; in a rush ours can scroll off before this page reads it.
+      window.setTimeout(() => {
+        if (!drop(p)) return;
+        myFills.push({ round, t: feeds.get(id)?.view?.table.elapsedMs ?? 0, buy: p.buy, tokens: null, m: null, what: p.what });
+        tradeNote = `${p.what}.`;
+        schedule();
+      }, 1500);
+    },
+    (e) => {
+      if (!drop(p)) return;
+      tradeNote = failed(kind, e);
+      void refreshSeat();
+      schedule();
+    },
+  );
+}
+
+/** Mark the player fills that are this browser's own trades, and say what each one got. */
 function matchMine(v: RoundView) {
   for (const m of v.marks) {
     if (checked.has(m.seq) || !(m.flags & X.F_PLAYER)) continue;
     checked.add(m.seq);
     const buy = (m.flags & X.F_BUY) !== 0;
-    const i = expect.findIndex((e) => e.buy === buy && e.amount === (buy ? m.sol : m.tokens));
-    if (i >= 0) {
-      mine.add(m.seq);
-      expect.splice(i, 1);
-    }
+    const i = expect.findIndex((p) => p.round === v.table.round && p.buy === buy && p.fits(m));
+    if (i < 0) continue;
+    const p = expect.splice(i, 1)[0];
+    mine.add(m.seq);
+    const got = m.sol - feeOf(v.table, m.sol); // a sell's fill holds the SOL before the fee
+    const what = buy ? p.what : `Sold for ${sol(got)} SOL`;
+    myFills.push({ round: p.round, t: m.t, buy, tokens: m.tokens, m: m.m, what });
+    tradeNote = buy ? `Bought ${tokens(m.tokens)} tokens at ${times(m.m)}.` : `Sold ${tokens(m.tokens)} tokens for ${sol(got)} SOL at ${times(m.m)}.`;
   }
 }
 
@@ -700,6 +806,7 @@ export function start() {
           seated = { id: v.id, seat: k, round: v.table.round };
           void login(wallet).then((tok) => {
             tee = teeWith(tok);
+            keepWarm(tee);
             setMode("game");
             void refreshSeat();
           });
@@ -711,9 +818,13 @@ export function start() {
     feeds.set(id, feed);
     feed.start();
   }
-  setInterval(() => {
-    if (seated) void refreshSeat();
-  }, 800);
+  // Your seat, read as often as the table while a round is live, so a sell knows what you hold.
+  const seatLoop = async () => {
+    if (seated) await refreshSeat();
+    const live = !!seated && feeds.get(seated.id)?.view?.table.status === LIVE;
+    window.setTimeout(seatLoop, live ? 300 : 800);
+  };
+  void seatLoop();
   setInterval(schedule, 250);
   new ResizeObserver(() => schedule()).observe(el("board"));
 

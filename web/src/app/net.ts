@@ -4,7 +4,7 @@
 import { Connection, Keypair, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import nacl from "tweetnacl";
 import bs58 from "bs58";
-import { TEE_RPC } from "../chain/exit.ts";
+import { TEE_RPC, errorText } from "../chain/exit.ts";
 import { BASE_RPC } from "./config.ts";
 
 export const base = new Connection(BASE_RPC, "confirmed");
@@ -64,32 +64,121 @@ export class TxError extends Error {
   }
 }
 
-function reasonFrom(logs: string[], fallback: string) {
+/** The program's message for a failed send or a failed transaction. The rollup sends back
+ *  no logs for a failure, only the error number, so the number is looked up. */
+function txError(e: unknown): TxError {
+  const logs: string[] = (e as { logs?: string[] }).logs ?? [];
   for (const l of logs) {
     const m = l.match(/Error Message: (.+?)\.?$/);
-    if (m) return m[1];
+    if (m) return new TxError(m[1], logs);
   }
-  return fallback;
+  const msg = String((e as Error)?.message ?? e);
+  const hex = msg.match(/custom program error: 0x([0-9a-f]+)/i);
+  return new TxError((hex && errorText(parseInt(hex[1], 16))) || msg.slice(0, 140), logs);
 }
 
-/** Send and wait until the rollup confirms it (polling, so no websocket). */
-export async function sendTx(conn: Connection, ixs: TransactionInstruction[], signer: Keypair): Promise<string> {
+function statusError(err: unknown): TxError {
+  const custom = (err as { InstructionError?: [number, { Custom?: number } | string] }).InstructionError?.[1];
+  const code = typeof custom === "object" ? custom.Custom : undefined;
+  return new TxError((code !== undefined && errorText(code)) || "The rollup refused the transaction");
+}
+
+/** Blockhashes fetched ahead of the click, so a trade doesn't wait for one. Each transaction
+ *  gets its own: the rollup treats two identical transactions as one. A blockhash stays valid
+ *  on the rollup for about a minute (measured by us on 20 Dec 2026), so one under 15 s old
+ *  is safe. */
+class Blockhashes {
+  private hash = "";
+  private at = 0;
+  private last = "";
+  private next: Promise<void> | null = null;
+  constructor(private conn: Connection) {}
+
+  refill(): Promise<void> {
+    this.next ??= this.conn
+      .getLatestBlockhash("confirmed")
+      .then(({ blockhash }) => {
+        this.hash = blockhash;
+        this.at = Date.now();
+      })
+      .finally(() => {
+        this.next = null;
+      });
+    return this.next;
+  }
+
+  async take(): Promise<string> {
+    for (let i = 0; i < 3; i++) {
+      if (this.hash && this.hash !== this.last && Date.now() - this.at < 15_000) {
+        this.last = this.hash;
+        this.refill().catch(() => {}); // ready for the next trade
+        return this.last;
+      }
+      await this.refill().catch(() => {});
+    }
+    throw new TxError("Couldn't reach the rollup");
+  }
+}
+
+const hashes = new WeakMap<Connection, Blockhashes>();
+const hashesFor = (conn: Connection) => {
+  let h = hashes.get(conn);
+  if (!h) hashes.set(conn, (h = new Blockhashes(conn)));
+  return h;
+};
+
+let warmTimer = 0;
+/** Keep a blockhash ready on this connection while the page is open. */
+export function keepWarm(conn: Connection) {
+  const h = hashesFor(conn);
+  h.refill().catch(() => {});
+  window.clearInterval(warmTimer);
+  warmTimer = window.setInterval(() => h.refill().catch(() => {}), 10_000);
+}
+
+function signed(ixs: TransactionInstruction[], signer: Keypair, blockhash: string) {
   const tx = new Transaction().add(...ixs);
   tx.feePayer = signer.publicKey;
-  tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
+  tx.recentBlockhash = blockhash;
   tx.sign(signer);
+  return tx.serialize();
+}
+
+/** Resolves once the rollup has run the transaction; rejects with the program's reason. */
+async function settle(conn: Connection, sig: string): Promise<void> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 10_000) {
+    const st = await conn.getSignatureStatuses([sig]).then((r) => r.value[0], () => null);
+    if (st?.err) throw statusError(st.err);
+    if (st?.confirmationStatus) return;
+    await sleep(150);
+  }
+  throw new TxError("No answer from the rollup after 10 seconds");
+}
+
+/** Send and wait until the rollup confirms it (polling, so no websocket). The rollup checks
+ *  it first, so a refusal (a seat already taken) comes back at once. */
+export async function sendTx(conn: Connection, ixs: TransactionInstruction[], signer: Keypair): Promise<string> {
+  const raw = signed(ixs, signer, await hashesFor(conn).take());
   let sig: string;
   try {
-    sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false, preflightCommitment: "confirmed" });
+    sig = await conn.sendRawTransaction(raw, { skipPreflight: false, preflightCommitment: "confirmed" });
   } catch (e) {
-    const logs: string[] = (e as { logs?: string[] }).logs ?? [];
-    throw new TxError(reasonFrom(logs, String((e as Error).message ?? e).slice(0, 140)), logs);
+    throw txError(e);
   }
-  for (let i = 0; i < 80; i++) {
-    const st = (await conn.getSignatureStatuses([sig])).value[0];
-    if (st?.err) throw new TxError("The transaction failed on the rollup");
-    if (st && st.confirmationStatus) return sig;
-    await sleep(100);
+  await settle(conn, sig);
+  return sig;
+}
+
+/** Send a trade and return as soon as the rollup has it: one round trip, with the blockhash
+ *  already here and no check first. `settled` says how it went. */
+export async function sendFast(conn: Connection, ixs: TransactionInstruction[], signer: Keypair): Promise<{ sig: string; settled: Promise<void> }> {
+  const raw = signed(ixs, signer, await hashesFor(conn).take());
+  let sig: string;
+  try {
+    sig = await conn.sendRawTransaction(raw, { skipPreflight: true });
+  } catch (e) {
+    throw txError(e);
   }
-  throw new TxError("No confirmation from the rollup after 8 seconds");
+  return { sig, settled: settle(conn, sig) };
 }

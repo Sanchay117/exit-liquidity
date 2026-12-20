@@ -269,6 +269,26 @@ figure.board > svg.chart {
   color: var(--ink-2);
   font-size: .95rem;
 }
+.mine { margin-block-start: 1rem; }
+.mine h3 { margin: 0 0 .3rem; font-size: .95rem; font-weight: 680; }
+.mine-list {
+  max-block-size: 8.4rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  font-size: .92rem;
+  font-variant-numeric: tabular-nums;
+}
+.mine-list li {
+  display: grid;
+  grid-template-columns: 2.9rem minmax(0, 1fr) 3.6rem;
+  gap: .6rem;
+  align-items: baseline;
+  padding: .26rem 0;
+}
+.mine-list .tt { color: var(--ink-2); }
+.mine-list .tm { text-align: end; font-weight: 620; }
 
 .lobby-big {
   margin: 0 0 .6rem;

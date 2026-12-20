@@ -89,7 +89,7 @@ GitHub runs the devnet half of this check on every push and every 6 hours: [late
 | Piece | Its job in the game |
 |---|---|
 | Private Ephemeral Rollup (TEE) | Holds the sealed tape in an account that no wallet can read, ours included. |
-| Ephemeral Rollup | Runs every trade with no fees for players, so six players and the real tape share one curve in real time. |
+| Ephemeral Rollup | Runs every trade with no fees for players, so six players and the real tape share one curve in real time. A trade shows on screen with its price 0.2 to 0.3 seconds after the click (six trades in [table 4, round 4](https://explorer.solana.com/tx/5QN2iqgf3fx1YQPmLvFycCAEwYLstgEkQ1VEZfqdGud6NB4a3uyU3bxVjua1xGBKiJdQQj7vS6rBaL9TDgXBQkAt?cluster=devnet), measured by us on 20 Dec 2026). |
 | VRF | Picks which launch plays, so nobody chooses it, us included. The callback is checked against VRF's signer before it is accepted. If no answer comes within 8 seconds, the draw falls back to the rollup's latest slot hash, and the unmask says so. |
 | Hydra crank | Drives each round with nobody clicking: starts the draw when the lobby closes, releases the tape trade by trade, rings the bell and opens the table again. |
 | Magic Action | Pays the winner on Solana in the same transaction that commits the round's results. |
