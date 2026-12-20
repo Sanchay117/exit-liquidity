@@ -602,7 +602,7 @@ button.link:disabled { color: var(--ink-3); text-decoration: none; cursor: defau
   color: var(--ink-2);
   font-size: .92rem;
 }
-.foot p { margin: 0; }
+.foot p { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; }
 .foot p:empty { display: none; }
 
 @media (prefers-reduced-motion: no-preference) {

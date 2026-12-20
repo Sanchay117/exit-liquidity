@@ -78,7 +78,7 @@ function renderBoard(v: RoundView | undefined) {
   let points = v.points, marks = v.marks;
   switch (t.status) {
     case IDLE: {
-      status = inGame && t.revealSymbol ? `It was ${t.revealSymbol}` : `${name} is open. A round starts when someone sits down.`;
+      status = inGame && t.revealSymbol ? `It was ${t.revealSymbol}` : t.retired ? `${name} is closed.` : `${name} is open. A round starts when someone sits down.`;
       empty = "Waiting for players";
       // Nobody watched the last round from this page: show how that launch really went.
       const past = v.points.length === 0 ? pastBoard(v.id) : null;
@@ -337,7 +337,8 @@ function renderTables() {
     const v = feeds.get(id)?.view;
     let state = "Connecting";
     if (t && v) {
-      state = t.status === IDLE ? "Open, nobody seated"
+      state = t.retired ? "Closed"
+        : t.status === IDLE ? "Open, nobody seated"
         : t.status === LOBBY ? `Starting in ${clock(phaseLeft(t, t.lobbyMs))}, ${taken(t)} seated`
         : t.status === DRAWING ? "Drawing a launch"
         : t.status === LIVE ? `Live, ${clock(t.endMs - nowMs(v))} left, ${taken(t)} playing`
@@ -648,7 +649,7 @@ async function loadData() {
     if (bars) bars.innerHTML = buckets.map((b, i) => `<li${i === 0 ? ' class="lead"' : ""}><span class="db-label">${b.label}</span><span class="db-bar" style="--v:${b.n / max}"></span><span class="db-n">${b.n}</span></li>`).join("");
     text(f("dev-caption"), `When each dev first sold, out of ${stats.launches} launches`);
     text(f("dev-note"), `${buckets[0].n} of ${stats.launches} devs started selling within 5 seconds of launch.`);
-    text(f("buyers-source"), `Measured by us on ${day(stats.measuredAt)} across ${stats.launches} recorded launches. Each launch's window is its first 15 minutes. A real buyer is up if what they got back, plus what they still held valued at a sell at the end, beat what they paid, fees included. Wallets that sold more than they bought are left out.`);
+    text(f("buyers-source"), `Measured by us on ${day(stats.measuredAt)} across the ${stats.launches} launches we recorded that had at least 50 trades. Each launch's window is its first 15 minutes. A real buyer is up if what they got back, plus what they still held valued at a sell at the end, beat what they paid, fees included. Wallets that sold more than they bought are left out.`);
     const stamp = f("stamp");
     if (stamp && stats.stamp) {
       const at = new Date(stats.stamp.stampedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
@@ -670,7 +671,8 @@ async function loadData() {
     const saved = await fetch("/data/tables.json").then((r) => r.json()) as { ours: string[]; tables: { id: number; commits: number; lastTx: string | null; state: string }[] };
     const devnet = rpcClient(DEVNET_RPCS);
     ourWallets = new Set(saved.ours);
-    known = saved.tables.map((t) => ({ ...t, state: Buffer.from(t.state, "base64"), reader: new CommitReader(devnet, X.tablePda(t.id).toBase58()) }));
+    // Closed tables get no new rounds, so only the ones on offer are asked for more.
+    known = saved.tables.filter((t) => TABLES.includes(t.id)).map((t) => ({ ...t, state: Buffer.from(t.state, "base64"), reader: new CommitReader(devnet, X.tablePda(t.id).toBase58()) }));
     await readNewRounds();
   } catch {
     /* ignore */

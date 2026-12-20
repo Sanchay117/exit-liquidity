@@ -1,10 +1,11 @@
 import { DEVNET } from "../chain/rpc.ts";
-// Which tables the site offers, and where it talks to.
+// Which tables the site offers, main table first, and where it talks to.
+// Tables 1, 2 and 9 are closed; their rounds still show under Proof.
 //   ?tables=9 in the address overrides the list (for testing).
 const fromUrl = new URLSearchParams(location.search).get("tables");
 const fromEnv = import.meta.env.VITE_TABLES as string | undefined;
 
-export const TABLES: number[] = (fromUrl ?? fromEnv ?? "1,9")
+export const TABLES: number[] = (fromUrl ?? fromEnv ?? "3,4")
   .split(",")
   .map((s) => Number(s.trim()))
   .filter((n) => Number.isInteger(n) && n >= 0 && n < 256);
