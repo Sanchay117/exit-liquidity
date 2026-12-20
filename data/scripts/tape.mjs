@@ -32,6 +32,24 @@ export function warp(realMs) {
 
 export const ROUND_MS = warp(WINDOW_MS);
 
+// Solana's block times are whole seconds; slots give the order inside a second. A
+// launch's slot length is measured from its own block times. Over less than a
+// minute that is too rough, so a shorter launch gets the usual length instead:
+// the median of the 279 launches we measured on 20 Dec 2026 (215 to 219 ms for 90%
+// of them).
+export const SLOT_MS = 216;
+
+// Tables 1, 2 and 9 were built before we noticed how short slots have become.
+// Their tapes assume at least 350 ms a slot, so they replay about 1.6 times slow
+// and squeeze the launch's last minutes into the bell. The old clock stays here so
+// that anyone can still rebuild the tapes those tables played.
+export const SLOW_CLOCK_TABLES = [1, 2, 9];
+
+function slotLength(slots, seconds, slowClock) {
+  if (slowClock) return slots > 0 && seconds > 0 ? Math.min(500, Math.max(350, (seconds * 1000) / slots)) : 400;
+  return slots > 0 && seconds >= 60 ? Math.min(600, Math.max(100, (seconds * 1000) / slots)) : SLOT_MS;
+}
+
 // Vault layout: must match programs/exit-liquidity/src/lib.rs.
 export const VAULT_MAGIC = Buffer.from("EXLQVLT1");
 export const VH = 64;
@@ -106,19 +124,14 @@ export function windowOf(launch) {
 /** Encode a launch's trades as 12-byte records:
  *  t_ms u32 (game ms: the launch's own slot clock, through warp()), amt u32 (buys in
  *  micro-SOL, sells in whole tokens), who u16 (0 = the dev, then wallets in order
- *  of first trade), flags u8, pad u8. */
-export function encodeTape(launch) {
+ *  of first trade), flags u8, pad u8. `slowClock` is for tapes of SLOW_CLOCK_TABLES. */
+export function encodeTape(launch, { slowClock = false } = {}) {
   const c = launch.create;
   const { t0, graduated, endS } = windowOf(launch);
   const trades = launch.trades.filter((t) => t.ts - t0 <= endS);
   const slot0 = c.slot;
   const last = trades.at(-1);
-  // Block times are whole seconds; slots give sub-second order. Fit the slot
-  // length to this launch's own block times so the replay keeps real pacing.
-  let msPerSlot = 400;
-  if (last && last.slot > slot0 && last.ts > t0) {
-    msPerSlot = Math.min(500, Math.max(350, ((last.ts - t0) * 1000) / (last.slot - slot0)));
-  }
+  const msPerSlot = last ? slotLength(last.slot - slot0, last.ts - t0, slowClock) : SLOT_MS;
   const devs = new Set([c.user, c.creator]);
   const who = new Map();
   let next = 1;
@@ -219,7 +232,7 @@ export function buildVault(items) {
 }
 
 /** A played launch's real price path on the replay clock, for showing it after
- *  the unmask. Same timing as encodeTape(); prices from the curve's own virtual
+ *  the unmask. Always on the true clock; prices from the curve's own virtual
  *  reserves after each trade. Returns [{ t: game ms, m: multiple of the start
  *  price, dev, buy }], starting at { t: 0, m: 1 }. */
 export function pathOf(launch) {
@@ -229,10 +242,7 @@ export function pathOf(launch) {
   if (!trades.length) return [];
   const slot0 = c.slot;
   const last = trades.at(-1);
-  let msPerSlot = 400;
-  if (last.slot > slot0 && last.ts > t0) {
-    msPerSlot = Math.min(500, Math.max(350, ((last.ts - t0) * 1000) / (last.slot - slot0)));
-  }
+  const msPerSlot = slotLength(last.slot - slot0, last.ts - t0, false);
   const devs = new Set([c.user, c.creator]);
   const f = trades[0];
   const x0 = big(f.vSol) + (f.isBuy ? -big(f.sol) : big(f.sol));

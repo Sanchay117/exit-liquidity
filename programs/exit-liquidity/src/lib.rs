@@ -70,6 +70,8 @@ pub const MAX_APPLY: u32 = 200;
 /// Solana lets one instruction grow an account by at most this many bytes.
 pub const MAX_GROW: u32 = 10_240;
 pub const NO_SEAT: u8 = u8::MAX;
+/// `Table::sealed` of a table that was closed for good.
+pub const RETIRED: u8 = 2;
 pub const NONE16: u16 = u16::MAX;
 
 pub const IDLE: u8 = 0;
@@ -232,6 +234,17 @@ pub mod exit_liquidity {
     pub fn configure(ctx: Context<HouseTable>, cfg: TableConfig) -> Result<()> {
         let mut t = ctx.accounts.table.load_mut()?;
         apply_config(&mut t, &cfg)
+    }
+
+    /// Close a table for good. Nobody can sit down again, so the launches it never
+    /// played stay sealed and can go to another table.
+    pub fn retire(ctx: Context<HouseTable>) -> Result<()> {
+        let mut t = ctx.accounts.table.load_mut()?;
+        require!(t.sealed == 1, ExitError::NotReady);
+        require!(t.status == IDLE, ExitError::RoundRunning);
+        t.sealed = RETIRED;
+        msg!("table retired with {} of {} launches played", t.played, t.n_launches);
+        Ok(())
     }
 
     /// Public permission for the table: anyone with a rollup token can read it.

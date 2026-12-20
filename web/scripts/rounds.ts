@@ -1,7 +1,7 @@
 // Read every finished round back from Solana, and write the public list the site reads.
 //
-//   node scripts/rounds.ts sync 1 9      bring data/rounds.jsonl up to date
-//   node scripts/rounds.ts watch 1 9     keep doing that, and export after each new round
+//   node scripts/rounds.ts sync 1 9      bring data/rounds.jsonl up to date, and export
+//   node scripts/rounds.ts watch 1 9     keep doing that, and export again after each new round
 //   node scripts/rounds.ts export        write public/data/rounds.json for the site
 //
 // sync also writes public/data/tables.json: each table's account after the last recorded
@@ -100,7 +100,8 @@ function exportSite() {
   for (const r of rounds) {
     const rec = byMint.get(r.mint);
     if (rec) fs.writeFileSync(path.join(ROOT, "data/revealed", `${r.mint}.json`), JSON.stringify(rec, null, 1) + "\n");
-    const slot = slots.find((s) => s.mint === r.mint);
+    // A launch that moved from a closed table is in two vault files; take the tape this round played.
+    const slot = slots.find((s) => s.mint === r.mint && s.tapeSha256 === r.tapeSha256);
     if (rec && slot) {
       // The first trade after the 15 minutes, if we recorded one, shows that the last ones aren't missing.
       const launch = JSON.parse(fs.readFileSync(path.join(ROOT, "data/cache", `${rec.curve}.json`), "utf8"));
@@ -126,6 +127,9 @@ if (cmd === "export") {
 } else if ((cmd === "sync" || cmd === "watch") && ids.length) {
   const readers = new Map(ids.map((id) => [id, new CommitReader(devnet, X.tablePda(id).toBase58())]));
   if (cmd === "watch") console.log(`watching tables ${ids.join(", ")}`);
+  // tables.json tells the site where rounds.json ends, so the two have to move together:
+  // export once at the start even with nothing new, in case the last run stopped in between.
+  let exported = false;
   do {
     let news = 0;
     for (const [id, reader] of readers) {
@@ -138,10 +142,9 @@ if (cmd === "export") {
         if (cmd === "sync") process.exitCode = 1;
       }
     }
-    if (cmd === "watch") {
-      if (news) exportSite();
-      await new Promise((f) => setTimeout(f, 20_000));
-    }
+    if (news || !exported) exportSite();
+    exported = true;
+    if (cmd === "watch") await new Promise((f) => setTimeout(f, 20_000));
   } while (cmd === "watch");
 } else {
   console.log("usage: node scripts/rounds.ts sync <ids...> | watch <ids...> | export");

@@ -11,13 +11,30 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { CACHE_DIR, DATA_DIR, readJson, writeJson } from "./lib.mjs";
-import { encodeTape, buildVault } from "./tape.mjs";
+import { encodeTape, buildVault, ROUND_MS, TR } from "./tape.mjs";
 import { outcomeHash } from "./outcomes.mjs";
 
 const label = process.argv[2];
 if (!label) throw new Error("usage: build-vault.mjs <label>");
-const MIN_TRADES = Number(process.env.MIN_TRADES || 80);
-const MIN_BUYERS = Number(process.env.MIN_BUYERS || 10);
+// The bar is about how busy a launch was, never about how it ended.
+// Table 1 was built with 80 trades and 10 buyers, test table 9 with 50 trades,
+// and neither had a limit on silence.
+const MIN_TRADES = Number(process.env.MIN_TRADES || 150);
+const MIN_BUYERS = Number(process.env.MIN_BUYERS || 30);
+const MAX_QUIET_S = Number(process.env.MAX_QUIET_S || 10);
+
+/** The longest stretch of the round without a trade, in round seconds: from the
+ *  opening, between trades, and up to the bell. */
+function longestQuiet(tape) {
+  let last = 0;
+  let most = 0;
+  for (let i = 0; i < tape.count; i++) {
+    const t = tape.records.readUInt32LE(i * TR);
+    most = Math.max(most, t - last);
+    last = t;
+  }
+  return Math.max(most, ROUND_MS - last) / 1000;
+}
 
 // Coins with these in their name or symbol are left out of the game.
 const BLOCK = [
@@ -31,22 +48,30 @@ const blocked = (s) => {
   return BLOCK.some((w) => t.includes(w)) || BLOCK_WORDS.some((w) => new RegExp(`\\b${w}\\b`).test(t));
 };
 
-// A launch another table already holds (and may have played) never goes into a new table.
-const inOtherVaults = new Set();
+// A launch goes into a new table only if nobody has seen it in the game: no table played
+// it, and no open table holds it. Launches a closed table never played are free again
+// (web/scripts/house.ts retire).
+const inOpenTable = new Set();
 for (const f of fs.readdirSync(path.join(DATA_DIR, "private"))) {
   const m = f.match(/^vault-(.+)\.json$/);
   if (!m || m[1] === label) continue;
-  for (const slot of readJson(path.join(DATA_DIR, "private", f), { slots: [] }).slots) inOtherVaults.add(slot.curve);
+  const other = readJson(path.join(DATA_DIR, "private", f), { slots: [] });
+  if (!other.retired) for (const slot of other.slots) inOpenTable.add(slot.curve);
 }
+const played = new Set(fs.readFileSync(path.join(DATA_DIR, "rounds.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).mint));
 
 const outcomes = readJson(path.join(DATA_DIR, "private", "outcomes.json"), null);
 if (!outcomes) throw new Error("run outcomes.mjs first");
 
 const picked = [];
-const skipped = { fewTrades: 0, fewBuyers: 0, blocked: 0, missing: 0, inOtherTable: 0 };
+const skipped = { fewTrades: 0, fewBuyers: 0, tooQuiet: 0, blocked: 0, missing: 0, inOpenTable: 0, played: 0 };
 for (const o of outcomes.launches) {
-  if (inOtherVaults.has(o.curve)) {
-    skipped.inOtherTable++;
+  if (inOpenTable.has(o.curve)) {
+    skipped.inOpenTable++;
+    continue;
+  }
+  if (played.has(o.mint)) {
+    skipped.played++;
     continue;
   }
   const launch = readJson(path.join(CACHE_DIR, o.curve + ".json"), null);
@@ -68,6 +93,10 @@ for (const o of outcomes.launches) {
   }
   const tape = encodeTape(launch);
   if (tape.count !== o.trades) throw new Error(`trade count mismatch for ${o.curve}: ${tape.count} vs ${o.trades}`);
+  if (longestQuiet(tape) > MAX_QUIET_S) {
+    skipped.tooQuiet++;
+    continue;
+  }
   picked.push({ o, launch, tape });
 }
 if (!picked.length) throw new Error("no launches passed the filters");
@@ -102,7 +131,7 @@ writeJson(path.join(DATA_DIR, "private", `vault-${label}.json`), {
   builtAt: new Date().toISOString(),
   bytes: vault.length,
   sha256: crypto.createHash("sha256").update(vault).digest("hex"),
-  filters: { minTrades: MIN_TRADES, minBuyers: MIN_BUYERS, blockedWords: BLOCK.length },
+  filters: { minTrades: MIN_TRADES, minBuyers: MIN_BUYERS, maxQuietS: MAX_QUIET_S, blockedWords: BLOCK.length },
   slots: picked.map(({ o, tape, catalog }, slot) => ({
     slot,
     catalog,

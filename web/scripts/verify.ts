@@ -30,7 +30,7 @@ import { DEVNET, rpcClient } from "../src/chain/rpc.ts";
 // @ts-ignore plain ESM helpers shared with the data pipeline
 import { fetchLaunch } from "../../data/scripts/fetch-launch.mjs";
 // @ts-ignore
-import { chainOrder, encodeTape, windowOf } from "../../data/scripts/tape.mjs";
+import { chainOrder, encodeTape, SLOW_CLOCK_TABLES, windowOf } from "../../data/scripts/tape.mjs";
 // @ts-ignore
 import { eventsFromLogs, rpc as mainnet } from "../../data/scripts/lib.mjs";
 // @ts-ignore
@@ -63,6 +63,11 @@ const rounds: Round[] = jsonl(path.join(ROOT, "data/rounds.jsonl")).filter((r: R
 const rebuilds = args.includes("--devnet") ? 0 : only || args.includes("--all") ? rounds.length : 1;
 const fingerprints = new Set(hashLines(fs.readFileSync(path.join(ROOT, "data/outcomes.sha256"), "utf8")));
 const stamps: Stamp[] = jsonl(path.join(ROOT, "data/stamps.jsonl"));
+
+if (!rounds.length) {
+  console.log(only ? `There's no table ${only.replace(":", ", round ")} in data/rounds.jsonl.` : "data/rounds.jsonl has no rounds.");
+  process.exit(1);
+}
 
 let failures = 0;
 const ok = (s: string) => console.log(`  ok    ${s}`);
@@ -150,7 +155,7 @@ async function checkReplay(r: Round, rec: Outcome | undefined) {
   else if (next === null) ok("no trade is missing: each one starts from the reserves the one before left, and the coin hasn't traded since");
   else if (next.ts - t0 > endS && reservesBefore(next) === reserves(inWindow.at(-1)!)) ok(`no trade is missing: each one starts from the reserves the one before left, from the coin's creation to the first trade after the window (${Math.round((next.ts - t0) / 60)} minutes in)`);
   else bad(`the curve's next trade, ${next.sig.slice(0, 10)}…, doesn't follow from our last one`);
-  const tape = encodeTape(launch);
+  const tape = encodeTape(launch, { slowClock: SLOW_CLOCK_TABLES.includes(r.table) });
   if (tape.sha256 === r.tapeSha256) ok(`tape rebuilt from those ${tape.count} trades: its sha256 ${tape.sha256.slice(0, 12)} is the one published at the bell`);
   else bad(`tape rebuilt from mainnet hashes to ${tape.sha256.slice(0, 12)}, the bell published ${r.tapeSha256.slice(0, 12)}`);
   const m: Outcome | null = measure(launch);

@@ -94,7 +94,7 @@ export interface Table {
   ghostTrades: number; playerTrades: number;
   speed: number; feeBps: number; nLaunches: number; revealCatalog: number; played: number;
   revealBuyers: number; revealInProfit: number; revealDevSoldS: number; revealPeakX100: number;
-  bump: number; id: number; status: number; sealed: boolean; drawPending: boolean; winner: number; revealFlags: number;
+  bump: number; id: number; status: number; sealed: boolean; retired: boolean; drawPending: boolean; winner: number; revealFlags: number;
   revealT0: number; revealMint: PublicKey | null; revealHash: string; revealName: string; revealSymbol: string;
   seats: SeatInfo[];
   fills: Fill[];
@@ -113,8 +113,10 @@ export function decodeTable(data: Uint8Array): Table {
     ghostTrades: r.u32(), playerTrades: r.u32(),
     speed: r.u16(), feeBps: r.u16(), nLaunches: r.u16(), revealCatalog: r.u16(), played: r.u16(),
     revealBuyers: r.u16(), revealInProfit: r.u16(), revealDevSoldS: r.u16(), revealPeakX100: r.u16(),
-    bump: r.u8(), id: r.u8(), status: r.u8(), sealed: r.u8() === 1, drawPending: r.u8() === 1, winner: r.u8(), revealFlags: r.u8(),
-  } as Partial<Table> as Table;
+    bump: r.u8(), id: r.u8(), status: r.u8(), seal: r.u8(), drawPending: r.u8() === 1, winner: r.u8(), revealFlags: r.u8(),
+  } as Partial<Table> & { seal: number } as Table & { seal: number };
+  t.sealed = t.seal === 1; // tape loaded and open for play
+  t.retired = t.seal === 2; // closed for good
   r.skip(1 + 6);
   t.revealT0 = Number(r.i64());
   const mint = r.raw(32);
@@ -236,6 +238,8 @@ const permKeys = () => [m(PERMISSION_PROGRAM_ID), m(EPHEMERAL_VAULT_ID, false, t
 
 export const configureIx = (authority: PublicKey, table: PublicKey, cfg: TableConfig) =>
   ix(Buffer.concat([d("configure"), encodeConfig(cfg)]), [m(authority, true), m(table, false, true)]);
+
+export const retireIx = (authority: PublicKey, table: PublicKey) => ix(d("retire"), [m(authority, true), m(table, false, true)]);
 
 export const tablePermissionIx = (authority: PublicKey, table: PublicKey) =>
   ix(d("table_permission"), [m(authority, true), m(table, false, true), m(permissionPda(table), false, true), ...permKeys()]);

@@ -7,8 +7,9 @@
 //   node scripts/house.ts crank <id>                            send one crank by hand
 //   node scripts/house.ts schedule <id> [intervalSlots]
 //   node scripts/house.ts config <id> key=value ...
+//   node scripts/house.ts retire <id> <vault-label>             close it for good; launches it never played are free again
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { ComputeBudgetProgram, LAMPORTS_PER_SOL, type Connection } from "@solana/web3.js";
 import * as X from "../src/chain/exit.ts";
 import { base, loadKey, logsOf, send, short, sleep, teeAs, waitFor } from "./net.ts";
@@ -46,7 +47,7 @@ async function show() {
   if (!e) return console.log("not on the rollup yet");
   const t = X.decodeTable(e.data);
   console.log({
-    status: X.STATUS[t.status], round: t.round, sealed: t.sealed, launches: t.nLaunches, played: t.played,
+    status: X.STATUS[t.status], round: t.round, sealed: t.sealed, retired: t.retired, launches: t.nLaunches, played: t.played,
     elapsedMs: t.elapsedMs, endMs: t.endMs, ghost: t.ghostTrades, players: t.playerTrades, winner: t.winner,
     price: X.priceSol(t.x, t.y), crank: t.crank.toBase58(), lamports: e.lamports,
     reveal: t.revealMint ? { mint: t.revealMint.toBase58(), symbol: t.revealSymbol, name: t.revealName, buyers: t.revealBuyers, inProfit: t.revealInProfit, devSoldS: t.revealDevSoldS, hash: t.revealHash } : null,
@@ -170,6 +171,32 @@ async function setupEr(label: string) {
   if (after.crank.equals(X.PROGRAM_ID) || after.crank.toBase58() === "11111111111111111111111111111111") await schedule(tee, 10n);
 }
 
+async function retire(label: string) {
+  const file = new URL(`vault-${label}.json`, PRIVATE);
+  const vault = JSON.parse(readFileSync(file, "utf8")) as { slots: { mint: string }[]; retired?: string };
+  const played = readFileSync(new URL("../../data/rounds.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean)
+    .map((l) => JSON.parse(l) as { table: number; mint: string }).filter((r) => r.table === id);
+  const tee = await teeAs(admin);
+  const read = async () => X.decodeTable((await tee.getAccountInfo(table))!.data);
+  // Every launch this table showed has to be on record first, or it could be dealt out again.
+  const check = (t: X.Table) => {
+    if (t.nLaunches !== vault.slots.length || played.some((r) => !vault.slots.some((s) => s.mint === r.mint))) throw new Error(`vault ${label} isn't table ${id}'s`);
+    if (t.played !== played.length) throw new Error(`table ${id} has played ${t.played} launches and data/rounds.jsonl has ${played.length}: run rounds.ts sync ${id} first`);
+  };
+  const before = await read();
+  check(before);
+  if (!before.retired) {
+    const sig = await send(tee, [X.retireIx(admin.publicKey, table)], [admin]);
+    console.log((await logsOf(tee, sig)).filter((l) => l.includes("retired")).join("\n"));
+  }
+  const after = await read();
+  check(after);
+  if (!after.retired) throw new Error(`table ${id} is still open`);
+  vault.retired ??= new Date().toISOString();
+  writeFileSync(file, JSON.stringify(vault, null, 1) + "\n");
+  console.log(`table ${id} is closed: ${after.played} of ${after.nLaunches} launches played, ${after.nLaunches - after.played} free for another table`);
+}
+
 async function schedule(tee: Connection, intervalSlots: bigint) {
   const seed = randomBytes(32);
   console.log("schedule crank every", intervalSlots, "slots, crank", short(X.crankPda(table, seed)));
@@ -179,6 +206,7 @@ async function schedule(tee: Connection, intervalSlots: bigint) {
 if (cmd === "status") await show();
 else if (cmd === "base") await setupBase(Number(rest[0] ?? 0.3), Number(rest[1] ?? 0.2));
 else if (cmd === "er") await setupEr(rest[0] ?? "t" + id);
+else if (cmd === "retire") await retire(rest[0]);
 else if (cmd === "crank") {
   const tee = await teeAs(admin);
   const sig = await send(tee, [cu(), X.crankIx(table)], [admin]);
@@ -199,5 +227,5 @@ else if (cmd === "config") {
   console.log(cfg);
   await send(tee, [X.configureIx(admin.publicKey, table, cfg)], [admin]);
 } else {
-  console.log("usage: status | base <id> [sponsorSol] [prizeSol] | er <id> <label> | crank <id> | schedule <id> [slots] | config <id> k=v");
+  console.log("usage: status | base <id> [sponsorSol] [prizeSol] | er <id> <label> | crank <id> | schedule <id> [slots] | config <id> k=v | retire <id> <label>");
 }

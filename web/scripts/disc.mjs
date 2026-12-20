@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 const ixs = [
   "init_table", "init_seat", "init_prize", "delegate_table", "delegate_seat", "pay_winner", "claim_prize",
-  "configure", "table_permission", "seat_permission", "create_vault", "grow_vault", "write_vault", "seal", "schedule_crank",
+  "configure", "retire", "table_permission", "seat_permission", "create_vault", "grow_vault", "write_vault", "seal", "schedule_crank",
   "join", "buy", "sell", "crank", "on_draw",
 ];
 const accounts = ["Table", "Seat", "Prize"];
