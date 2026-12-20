@@ -14,3 +14,6 @@ CLAUDE.md
 web/.taste-skill/
 .claude/
 web/dist/
+
+# Vercel build output when the project root is the repo root (see vercel.json)
+/dist/
