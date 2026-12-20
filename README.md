@@ -4,7 +4,7 @@
 
 Each round replays the first 15 minutes of a real pump.fun launch, trade by trade, with its name hidden. Up to six players trade the same bonding curve as its real buyers and its real dev. At the bell the coin is unmasked, and you see how many of its real buyers you beat. If the best player finished up, they win 0.02 devnet SOL, paid on Solana seconds later.
 
-- **Play:** not deployed yet (no wallet needed)
+- **Play:** [exit-liquidity-six.vercel.app](https://exit-liquidity-six.vercel.app) (no wallet needed)
 - **Check every round yourself, no keys:** `node web/scripts/verify.ts`
 - Built for MagicBlock's Solana Blitz v11, on MagicBlock's Private Ephemeral Rollup, VRF and Hydra crank.
 
