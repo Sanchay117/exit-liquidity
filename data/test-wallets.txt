@@ -3,3 +3,4 @@
 CK3g7HPjjmXvT8HmRpd82CtTv9Tfraks2Uovi21Q7CRi # our browser test wallet, 19 Dec 2026
 6aaHg7dYMiLWMYPv9QkeDfpKU6DrxmfSSSRY9v6nHrqm # our browser test wallet, 20 Dec 2026
 GgJEY2DDzkVRLC8QkAm26kEBdfTxFk15Kg3U7ZdL8Dvv # our browser test wallet, 20 Dec 2026 (after a restart)
+HJSzhDA8o52hdXMAca4DLueYUteWQgQS8brGXNK4RJFe # our film capture browser, 20 Dec 2026
